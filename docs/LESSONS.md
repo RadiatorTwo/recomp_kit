@@ -346,8 +346,15 @@ White. Most apply to any game of that time. Add new ones here.
 
 - A game that swaps without waiting (grBufferSwap(0)) and measures its time step may still
   clamp the step from below (POD: at least 10.8 ms, ~93 fps): far above that rate the game ran
-  several times too fast (race clock, cars). Pace the pictures below that rate
-  (`GlideExt::before_shown`), look for such clamps where the clock is read.
+  several times too fast (race clock, cars). Look for such clamps where the clock is read and
+  hook that function to give the real time since the last frame: POD's race runs in real time
+  at any rate (`frame_time_step` in rust_pod_gold's hooks.rs). Keep the step in the clock's own
+  unit (POD: whole milliseconds from timeGetTime, times 65) and carry the rest to the next
+  frame; never give a step of 0: the same function is called thousands of times a second in
+  a wait loop (POD's logo video), which with steps of 0 never ends. With a smallest step,
+  cap the pictures at that rate (`frame_limit::pace`'s `shortest`: 1 ms for POD), or the
+  game runs fast again. Owe at most one smallest step, or the wait loop's debt slows the
+  frames after it.
 - Never shorten a game's logic frame to raise the frame rate: logic written as
   `(rate * ticks) >> 8` breaks (hits, effects, hovering). Draw extra pictures between logic
   frames with interpolated positions instead (`platform::tween`, Future Cop's `fps.rs`,

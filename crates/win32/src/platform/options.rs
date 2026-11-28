@@ -147,6 +147,35 @@ pub fn textures() -> Row {
     )
 }
 
+/// Vsync (`frame_limit`; the port paces with `frame_limit::pace`).
+pub fn vsync() -> Row {
+    Row::on_off(
+        "VSync",
+        "Pictures change at the display's refresh (no tearing)",
+        super::frame_limit::vsync,
+        super::frame_limit::set_vsync,
+    )
+}
+
+/// The most pictures a second (`frame_limit`; the port paces with `frame_limit::pace`).
+pub fn max_fps() -> Row {
+    Row::choice(
+        "Max FPS",
+        "The most pictures a second (Unlimited with VSync: the display's refresh)",
+        || {
+            let c = super::frame_limit::CHOICES;
+            let text = |n: u32| match n {
+                0 => "Unlimited".to_string(),
+                n => n.to_string(),
+            };
+            let cur = super::frame_limit::max_fps();
+            let k = c.iter().position(|&n| n == cur).unwrap_or(0);
+            (c.iter().map(|&n| text(n)).collect(), k)
+        },
+        |k| super::frame_limit::set_max_fps(super::frame_limit::CHOICES[k]),
+    )
+}
+
 pub fn frame_rate_display() -> Row {
     Row::on_off(
         "Frame rate display",

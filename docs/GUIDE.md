@@ -409,7 +409,8 @@ pointers. Patches to memory (`on_start`) do not reach code that is already compi
 
 `gl::set_vsync(true)` sets the swap interval to 1 (from the next swap on). It is a setting of
 its own, not tied to the frame rate (with G-Sync you often want it off). The pacing stays with
-the port. The driver buffers pictures and the swap returns at once as long as the game is
+the port (`platform::frame_limit` has vsync and a frame limit as settings, and `pace` for a
+game whose logic takes its time step from the clock). The driver buffers pictures and the swap returns at once as long as the game is
 slower than the screen (LESSONS, Vsync). The exception: if the chosen rate is at 97 % of the
 refresh rate or above (or unlimited), draw pictures right after each other and let the swap do
 the pacing. Otherwise your own clock next to the screen's misses refreshes (only visible in
@@ -420,7 +421,9 @@ CapFrameX).
 `platform::options`: a menu of the port over the game (an overlay in the style of the dialogs),
 on `Game::options_key` (F10. The game does not see the key, so choose one it does not use). The
 game gives its pages with `Game::options`. Without pages there is no menu. Ready rows:
-`fullscreen`, `window_size` (resolution), `anti_aliasing`, `textures`, `frame_rate_display`.
+`fullscreen`, `window_size` (resolution), `anti_aliasing`, `textures`, `frame_rate_display`,
+`vsync` and `max_fps` (`platform::frame_limit`, for a game whose logic takes its time step
+from the clock: call `frame_limit::pace` at each swap).
 Your own with `Row::on_off` / `Row::choice` (use and save values at once, mostly with
 `Setting`). What a game needs depends on the game: widescreen only with 8c, effects only once
 there are any, the gamepad layout.
