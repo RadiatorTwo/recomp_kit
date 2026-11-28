@@ -14,7 +14,8 @@
 //! sizes FFmpeg stores them in, which gives the same numbers wherever FFmpeg's own arithmetic
 //! is defined.
 
-/// The inverse transform a band uses (chosen by plane and band number in the GOP header).
+/// The inverse transform a band uses (Indeo 5: chosen by plane and band number in the GOP
+/// header; Indeo 4: named in the band header).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Transform {
     /// 2D slant 8x8 (luma, no scalability or the low band).
@@ -28,10 +29,43 @@ pub enum Transform {
     Put8x8,
     /// 2D slant 4x4 (chroma).
     Slant4x4,
+    /// Indeo 4: slant over the rows or columns of a 4x4 block.
+    RowSlant4,
+    ColSlant4,
+    /// Indeo 4: Haar 8x8 and 4x4, both ways or over rows or columns only.
+    Haar8x8,
+    RowHaar8,
+    ColHaar8,
+    Haar4x4,
+    RowHaar4,
+    ColHaar4,
 }
 
 impl Transform {
-    /// The 2D transforms predict the DC coefficient of intra blocks from the block before.
+    /// Indeo 4's transform by number (indeo4.c `transforms`): None for the DCTs and the
+    /// numbers that name nothing.
+    pub fn indeo4(id: u32) -> Option<(Transform, bool)> {
+        use Transform::*;
+        // (transform, 2D: DC prediction of intra blocks)
+        Some(match id {
+            0 => (Haar8x8, true),
+            1 => (RowHaar8, false),
+            2 => (ColHaar8, false),
+            3 => (Put8x8, true),
+            4 => (Slant8x8, true),
+            5 => (RowSlant8, true),
+            6 => (ColSlant8, true),
+            10 => (Haar4x4, true),
+            11 => (Slant4x4, true),
+            13 => (RowHaar4, false),
+            14 => (ColHaar4, false),
+            15 => (RowSlant4, false),
+            16 => (ColSlant4, false),
+            _ => return None,
+        })
+    }
+
+    /// Indeo 5's 2D transforms predict the DC coefficient of intra blocks from the block before.
     pub fn is_2d(self) -> bool {
         matches!(self, Transform::Slant8x8 | Transform::Slant4x4)
     }
@@ -39,22 +73,154 @@ impl Transform {
     /// Inverse transform of the coefficients `inp` into `out` (rows `pitch` apart).
     /// `flags[i]` is non-zero when column `i` has a non-zero coefficient.
     pub fn inverse(self, inp: &[i32; 64], out: &mut [i16], pitch: usize, flags: &[u8; 8]) {
+        use Transform::*;
         match self {
-            Transform::Slant8x8 => inverse_slant_8x8(inp, out, pitch, flags),
-            Transform::RowSlant8 => row_slant8(inp, out, pitch),
-            Transform::ColSlant8 => col_slant8(inp, out, pitch, flags),
-            Transform::Put8x8 => put_pixels_8x8(inp, out, pitch),
-            Transform::Slant4x4 => inverse_slant_4x4(inp, out, pitch, flags),
+            Slant8x8 => inverse_slant_8x8(inp, out, pitch, flags),
+            RowSlant8 => row_slant8(inp, out, pitch),
+            ColSlant8 => col_slant8(inp, out, pitch, flags),
+            Put8x8 => put_pixels_8x8(inp, out, pitch),
+            Slant4x4 => inverse_slant_4x4(inp, out, pitch, flags),
+            RowSlant4 => rows(inp, out, pitch, 4, |v| {
+                inv_slant4(v.try_into().unwrap()).map(compensate)
+            }),
+            ColSlant4 => cols(inp, out, pitch, 4, flags, |v| {
+                inv_slant4(v.try_into().unwrap()).map(compensate)
+            }),
+            Haar8x8 => inverse_haar(inp, out, pitch, 8, flags),
+            Haar4x4 => inverse_haar(inp, out, pitch, 4, flags),
+            RowHaar8 => rows(inp, out, pitch, 8, |v| haar8(v).map(|x| x as i16)),
+            RowHaar4 => rows(inp, out, pitch, 4, |v| haar4(v).map(|x| x as i16)),
+            ColHaar8 => cols(inp, out, pitch, 8, flags, |v| haar8(v).map(|x| x as i16)),
+            ColHaar4 => cols(inp, out, pitch, 4, flags, |v| haar4(v).map(|x| x as i16)),
         }
     }
 
     /// The transform of a block that has only a DC coefficient `dc`.
     pub fn dc(self, dc: i32, out: &mut [i16], pitch: usize, blk_size: usize) {
+        use Transform::*;
         match self {
-            Transform::Slant8x8 | Transform::Slant4x4 => dc_slant_2d(dc, out, pitch, blk_size),
-            Transform::RowSlant8 => dc_row_slant(dc, out, pitch, blk_size),
-            Transform::ColSlant8 => dc_col_slant(dc, out, pitch, blk_size),
-            Transform::Put8x8 => put_dc_pixel_8x8(dc, out, pitch),
+            Slant8x8 | Slant4x4 => dc_slant_2d(dc, out, pitch, blk_size),
+            RowSlant8 | RowSlant4 => dc_row_slant(dc, out, pitch, blk_size),
+            ColSlant8 | ColSlant4 => dc_col_slant(dc, out, pitch, blk_size),
+            Put8x8 => put_dc_pixel_8x8(dc, out, pitch),
+            Haar8x8 | RowHaar8 | ColHaar8 | Haar4x4 | RowHaar4 | ColHaar4 => {
+                // ff_ivi_dc_haar_2d
+                let v = (dc >> 3) as i16;
+                for y in 0..blk_size {
+                    out[y * pitch..y * pitch + blk_size].fill(v);
+                }
+            }
+        }
+    }
+}
+
+/// A one-way transform `f` over each row of an n x n block (all-zero rows stay zero).
+fn rows<const N: usize>(
+    inp: &[i32; 64],
+    out: &mut [i16],
+    pitch: usize,
+    n: usize,
+    f: impl Fn(&[i64]) -> [i16; N],
+) {
+    for i in 0..n {
+        let src = &inp[i * n..i * n + n];
+        let row = &mut out[i * pitch..i * pitch + n];
+        if src.iter().all(|&v| v == 0) {
+            row.fill(0);
+        } else {
+            let v: Vec<i64> = src.iter().map(|&x| x as i64).collect();
+            row.copy_from_slice(&f(&v)[..n]);
+        }
+    }
+}
+
+/// A one-way transform `f` over each column of an n x n block that has a non-zero
+/// coefficient (`flags`); the other columns become zero.
+fn cols<const N: usize>(
+    inp: &[i32; 64],
+    out: &mut [i16],
+    pitch: usize,
+    n: usize,
+    flags: &[u8; 8],
+    f: impl Fn(&[i64]) -> [i16; N],
+) {
+    for i in 0..n {
+        let r = if flags[i] != 0 {
+            let v: Vec<i64> = (0..n).map(|k| inp[i + n * k] as i64).collect();
+            f(&v)
+        } else {
+            [0; N]
+        };
+        for k in 0..n {
+            out[i + k * pitch] = r[k];
+        }
+    }
+}
+
+/// Haar butterfly: ((a + b) / 2, (a - b) / 2), rounding down (IVI_HAAR_BFLY).
+#[inline]
+fn hbfly(a: i64, b: i64) -> (i64, i64) {
+    ((a + b) >> 1, (a - b) >> 1)
+}
+
+/// Inverse 8-point Haar over values in stored order (INV_HAAR8 names its inputs s1, s5, s3,
+/// s7, s2, s4, s6, s8).
+fn haar8(v: &[i64]) -> [i64; 8] {
+    let [s1, s5, s3, s7, s2, s4, s6, s8] = v.try_into().unwrap();
+    let (t1, t5) = hbfly(s1 * 2, s5 * 2);
+    let (t1, t3) = hbfly(t1, s3);
+    let (t5, t7) = hbfly(t5, s7);
+    let (t1, t2) = hbfly(t1, s2);
+    let (t3, t4) = hbfly(t3, s4);
+    let (t5, t6) = hbfly(t5, s6);
+    let (t7, t8) = hbfly(t7, s8);
+    [t1, t2, t3, t4, t5, t6, t7, t8]
+}
+
+/// Inverse 4-point Haar (INV_HAAR4 names its inputs s1, s3, s5, s7).
+fn haar4(v: &[i64]) -> [i64; 4] {
+    let [s1, s3, s5, s7] = v.try_into().unwrap();
+    let (t0, t1) = hbfly(s1, s3);
+    let (d1, d2) = hbfly(t0, s5);
+    let (d3, d4) = hbfly(t1, s7);
+    [d1, d2, d3, d4]
+}
+
+/// 2D inverse Haar of an n x n block (n = 8 or 4): columns first, the first half of each
+/// column's inputs doubled, then rows (ff_ivi_inverse_haar_8x8 / _4x4).
+fn inverse_haar(inp: &[i32; 64], out: &mut [i16], pitch: usize, n: usize, flags: &[u8; 8]) {
+    let haar = |v: &[i64]| -> Vec<i64> {
+        if n == 8 {
+            haar8(v).to_vec()
+        } else {
+            haar4(v).to_vec()
+        }
+    };
+    let mut tmp = [0i64; 64];
+    for i in 0..n {
+        if flags[i] != 0 {
+            // pre-scaling of the low half of the columns
+            let shift = (i & (n / 2) == 0) as u32;
+            let v: Vec<i64> = (0..n)
+                .map(|k| {
+                    let x = inp[i + n * k] as i64;
+                    if k < n / 2 { x << shift } else { x }
+                })
+                .collect();
+            for (k, c) in haar(&v).into_iter().enumerate() {
+                tmp[i + n * k] = c as i32 as i64;
+            }
+        }
+    }
+    for i in 0..n {
+        let src = &tmp[i * n..i * n + n];
+        let row = &mut out[i * pitch..i * pitch + n];
+        if src.iter().all(|&v| v == 0) {
+            row.fill(0);
+        } else {
+            for (o, r) in row.iter_mut().zip(haar(src)) {
+                *o = r as i16;
+            }
         }
     }
 }
@@ -264,6 +430,75 @@ pub fn mc(buf: &mut [i16], reference: &[i16], pitch: usize, size: usize, mc_type
             } as i16;
             let d = &mut buf[i * pitch + j];
             *d = if add { d.wrapping_add(v) } else { v };
+        }
+    }
+}
+
+/// Bidirectional motion compensation (Indeo 4 B-frames): the mean of the blocks from two
+/// reference pictures (ff_ivi_mc_avg_*).
+#[allow(clippy::too_many_arguments)]
+pub fn mc_avg(
+    buf: &mut [i16],
+    ref1: &[i16],
+    ref2: &[i16],
+    pitch: usize,
+    size: usize,
+    mc_type: u32,
+    mc_type2: u32,
+    add: bool,
+) {
+    let mut tmp = [0i16; 64];
+    let mut tmp2 = [0i16; 64];
+    // the two predictions, each into a size x size block
+    let predict = |reference: &[i16], t: u32, out: &mut [i16; 64]| {
+        let mut full = vec![0i16; (size - 1) * pitch + size];
+        mc(&mut full, reference, pitch, size, t, false);
+        for i in 0..size {
+            out[i * size..i * size + size].copy_from_slice(&full[i * pitch..i * pitch + size]);
+        }
+    };
+    predict(ref1, mc_type, &mut tmp);
+    predict(ref2, mc_type2, &mut tmp2);
+    for i in 0..size {
+        for j in 0..size {
+            let v = tmp[i * size + j].wrapping_add(tmp2[i * size + j]) >> 1;
+            let d = &mut buf[i * pitch + j];
+            *d = if add { d.wrapping_add(v) } else { v };
+        }
+    }
+}
+
+/// Put the 4 bands of a scalable Indeo 4 luma plane back together (Haar wavelet) into 8-bit
+/// pixels (ff_ivi_recompose_haar).
+pub fn recompose_haar(
+    bands: [&[i16]; 4],
+    pitch: usize,
+    width: usize,
+    height: usize,
+    dst: &mut [u8],
+    dst_pitch: usize,
+) {
+    let [b0, b1, b2, b3] = bands;
+    for y in (0..height).step_by(2) {
+        let row = (y / 2) * pitch;
+        for (indx, x) in (0..width).step_by(2).enumerate() {
+            let at = |b: &[i16]| b[row + indx] as i32;
+            let (c0, c1, c2, c3) = (at(b0), at(b1), at(b2), at(b3));
+            let p0 = (c0 + c1 + c2 + c3 + 2) >> 2;
+            let p1 = (c0 + c1 - c2 - c3 + 2) >> 2;
+            let p2 = (c0 - c1 + c2 - c3 + 2) >> 2;
+            let p3 = (c0 - c1 - c2 + c3 + 2) >> 2;
+            let d = y * dst_pitch + x;
+            dst[d] = clip_u8(p0 + 128);
+            if x + 1 < width {
+                dst[d + 1] = clip_u8(p1 + 128);
+            }
+            if y + 1 < height {
+                dst[d + dst_pitch] = clip_u8(p2 + 128);
+                if x + 1 < width {
+                    dst[d + dst_pitch + 1] = clip_u8(p3 + 128);
+                }
+            }
         }
     }
 }

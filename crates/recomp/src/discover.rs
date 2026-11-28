@@ -361,7 +361,19 @@ pub fn find_functions(code: &mut Code, seeds: &[(u32, String)]) -> Vec<(u32, u32
         .filter(|s| !s.exec)
         .flat_map(|s| words(img, s))
         .collect();
+    // candidates taken, as a word or as an operand (one may come as both)
     let mut tried = HashSet::new();
+    // Watcom EXEs (code section AUTO or BEGTEXT) also keep functions nothing calls and no
+    // word points to (the linker keeps unused library functions; POD 0x4c4b84, right after
+    // the ret of 0x4c4a78): they are taken from where the code before them ends, once
+    // nothing else is left, so their bytes count as code and a word of data that happens to
+    // point into one (DGROUP at 2-byte steps) does not become a function of its own.
+    // Elsewhere what follows a ret is often data.
+    let watcom = img
+        .sections
+        .iter()
+        .any(|s| s.exec && matches!(s.name.as_str(), "AUTO" | "BEGTEXT"));
+    let mut gaps_tried = HashSet::new();
     loop {
         let covered = |a: u32| (a..a + 4).any(|b| seen.0.contains(&b) || seen.1.contains(&b));
         let in_code: Vec<u32> = img
@@ -372,43 +384,61 @@ pub fn find_functions(code: &mut Code, seeds: &[(u32, String)]) -> Vec<(u32, u32
             .filter(|&a| !covered(a))
             .map(|a| img.u32(a))
             .collect();
-        let operands = seen.0.iter().filter_map(|&a| {
-            let i = code.at(a).unwrap();
-            (i.op_kinds().any(|k| k == OpKind::Immediate32)).then(|| i.immediate32())
-        });
-        let mut wanted: Vec<u32> = data
+        let operands: Vec<u32> = seen
+            .0
             .iter()
-            .copied()
-            .chain(in_code)
-            .chain(operands.collect::<Vec<_>>())
-            .filter(|&t| img.is_code(t) && tried.insert(t))
+            .filter_map(|&a| immediate_code(code, a))
             .collect();
+        // (candidate, named by an instruction's operand)
+        let mut wanted: Vec<(u32, bool)> = data
+            .iter()
+            .chain(&in_code)
+            .map(|&t| (t, false))
+            .chain(operands.into_iter().map(|t| (t, true)))
+            .filter(|&(t, operand)| img.is_code(t) && tried.insert((t, operand)))
+            .collect();
+        if wanted.is_empty() && watcom {
+            wanted = gap_starts(code, &seen)
+                .into_iter()
+                .filter(|&t| gaps_tried.insert(t))
+                .map(|t| (t, false))
+                .collect();
+        }
         if wanted.is_empty() {
             break;
         }
-        wanted.sort_unstable();
+        // operands first: an instruction naming an address is surer than a word that may be
+        // data (POD 0x47b568, `mov eax, 47b568h`, behind its own jump table, whose address
+        // is also a word in the code and decodes as code running into the function)
+        wanted.sort_unstable_by_key(|&(t, operand)| (!operand, t));
         for t in wanted {
             // the code addresses in the operands of what a candidate's code decoded are taken
             // right after it, before the next candidate: a word of data that happens to point
             // into a function must not come first (an atexit callback pushed by the code just
             // found, and data pointing at its third instruction)
             let mut next = vec![t];
-            while let Some(t) = next.pop() {
+            while let Some((t, operand)) = next.pop() {
+                let t = past_own_table(code, t);
+                // an operand naming the start of an instruction already decoded: code shared
+                // by two functions (POD 0x469bf8, the tail of the comparison 0x469bf0, pushed
+                // as a comparison of its own)
+                if operand && seen.0.contains(&t) {
+                    entries.insert(t);
+                    continue;
+                }
                 if !seen.0.contains(&t)
                     && !seen.1.contains(&t)
                     && !matches!(img.byte(t), 0x00 | 0x90 | 0xCC)
                     && plausible(code, t, &seen)
                     && entries.insert(t)
                 {
-                    tried.insert(t);
+                    tried.insert((t, operand));
                     let new = decode(code, &mut entries, &mut seen, vec![t]);
                     for a in new {
-                        let i = code.at(a).unwrap();
-                        if i.op_kinds().any(|k| k == OpKind::Immediate32)
-                            && img.is_code(i.immediate32())
-                            && tried.insert(i.immediate32())
-                        {
-                            next.push(i.immediate32());
+                        if let Some(x) = immediate_code(code, a) {
+                            if tried.insert((x, true)) {
+                                next.push((x, true));
+                            }
                         }
                     }
                 }
@@ -428,6 +458,88 @@ pub fn find_functions(code: &mut Code, seeds: &[(u32, String)]) -> Vec<(u32, u32
             )
         })
         .collect()
+}
+
+/// The code address an instruction's 32-bit immediate operand holds, if any.
+fn immediate_code(code: &mut Code, a: u32) -> Option<u32> {
+    let i = code.at(a)?;
+    let x = i.immediate32();
+    (i.op_kinds().any(|k| k == OpKind::Immediate32) && code.img.is_code(x)).then_some(x)
+}
+
+/// Where code may start that nothing reaches: after each ret or jump, past the filler
+/// (`is_padding`), where no decoded instruction is.
+fn gap_starts(code: &mut Code, seen: &(HashSet<u32>, HashSet<u32>)) -> Vec<u32> {
+    let img = code.img;
+    let ends: Vec<u32> = seen
+        .0
+        .iter()
+        .filter_map(|&a| {
+            let i = code.at(a).unwrap();
+            matches!(
+                i.flow_control(),
+                FlowControl::Return
+                    | FlowControl::UnconditionalBranch
+                    | FlowControl::IndirectBranch
+            )
+            .then(|| a + i.len() as u32)
+        })
+        .collect();
+    let mut starts = Vec::new();
+    for mut t in ends {
+        let Some(s) = img.code_section(t) else {
+            continue;
+        };
+        let end = s.va + s.vsize.max(s.rsize);
+        while t < end && !seen.0.contains(&t) {
+            if matches!(img.byte(t), 0x00 | 0x90 | 0xCC) {
+                t += 1;
+                continue;
+            }
+            match code.at(t) {
+                Some(i) if is_padding(&i) => t += i.len() as u32,
+                _ => break,
+            }
+        }
+        if t < end && !seen.0.contains(&t) && !seen.1.contains(&t) {
+            starts.push(t);
+        }
+    }
+    starts
+}
+
+/// The filler Watcom puts between functions: `mov eax,eax`, `lea eax,[eax]` and the like.
+fn is_padding(i: &Instruction) -> bool {
+    match i.mnemonic() {
+        Mnemonic::Nop => true,
+        Mnemonic::Mov => {
+            i.op0_kind() == OpKind::Register
+                && i.op1_kind() == OpKind::Register
+                && i.op0_register() == i.op1_register()
+        }
+        Mnemonic::Lea => {
+            i.memory_base() == i.op0_register()
+                && i.memory_index() == Register::None
+                && i.memory_displacement32() == 0
+        }
+        _ => false,
+    }
+}
+
+/// Watcom puts a function's jump table in front of its code, and the `jmp [table+eax*4]` holds
+/// the table's address (POD 0x4c2f18): decoded from there, the table's words run into the
+/// code. When `t` lies in the table its own code jumps through, the function starts right
+/// after the table.
+fn past_own_table(code: &mut Code, t: u32) -> u32 {
+    let img = code.img;
+    let Some(s) = img.code_section(t) else {
+        return t;
+    };
+    let f = Func::new(code, t, s.va, s.va + s.vsize.max(s.rsize), String::new());
+    match f.table_bytes.iter().find(|&&(lo, hi)| lo <= t && t < hi) {
+        Some(&(_, hi)) if img.is_code(hi) => hi,
+        _ => t,
+    }
 }
 
 /// Whether `t`, found only as a number, looks like the start of a function: its code decodes
@@ -504,6 +616,9 @@ fn plausible(code: &mut Code, t: u32, seen: &(HashSet<u32>, HashSet<u32>)) -> bo
                 .any(|k| matches!(k, OpKind::FarBranch16 | OpKind::FarBranch32))
                 || i.is_call_far_indirect()
                 || i.is_jmp_far_indirect()
+                // `ret n` removes whole 32-bit arguments (POD 0x47b56a: `ret 0e2c1h`, the
+                // jump table in front of a function decoded as code)
+                || (i.mnemonic() == Ret && i.op_count() == 1 && i.immediate16() % 4 != 0)
                 || (i.memory_base() != Register::None && i.memory_base().size() == 2)
                 // Watcom writes cs: and es: (flat) where others write none
                 || !matches!(

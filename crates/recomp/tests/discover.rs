@@ -12,6 +12,22 @@ const DATA: u32 = 0x402000;
 
 #[test]
 fn finds_functions() {
+    let (found, want) = callbacks(".text");
+    assert_eq!(found, want[..4]);
+}
+
+/// Watcom's linker keeps library functions nothing calls; they are found from the end of the
+/// code before them (so a word of data pointing into one does not make a function there).
+#[test]
+fn finds_unreferenced_functions_in_watcom_code() {
+    let (found, want) = callbacks("AUTO");
+    assert_eq!(found, want);
+}
+
+/// The functions found in a small program whose code section is named `text`, and the five
+/// functions it has: the entry, one called, one passed as a callback, one stored in data and
+/// one nothing refers to.
+fn callbacks(text_name: &str) -> (Vec<u32>, Vec<u32>) {
     let mut a = CodeAssembler::new(32).unwrap();
     let (mut called, mut pushed, mut stored) =
         (a.create_label(), a.create_label(), a.create_label());
@@ -33,6 +49,8 @@ fn finds_functions() {
     a.ret().unwrap();
     a.int3().unwrap();
     // never referenced
+    let mut unused = a.create_label();
+    a.set_label(&mut unused).unwrap();
     a.mov(eax, 4).unwrap();
     a.ret().unwrap();
     let r = a
@@ -59,7 +77,7 @@ fn finds_functions() {
         entry: TEXT,
         sections: vec![
             Section {
-                name: ".text".into(),
+                name: text_name.into(),
                 va: TEXT,
                 vsize: 0x1000,
                 raw: 0,
@@ -81,7 +99,8 @@ fn finds_functions() {
         .iter()
         .map(|f| f.0)
         .collect();
-    assert_eq!(found, vec![TEXT, at(&called), at(&pushed), at(&stored)]);
+    let want = vec![TEXT, at(&called), at(&pushed), at(&stored), at(&unused)];
+    (found, want)
 }
 
 /// A switch's jump table right after a call that does not return (`_exit`), as MSVC lays it

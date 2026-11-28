@@ -149,5 +149,9 @@ fn watcom_sections() {
     assert!(img.is_code(BASE + 0x1004) && img.is_code(BASE + 0x11ff));
     assert!(!img.is_code(BASE + 0x1200));
     assert_eq!(img.u32(BASE + 0x1010), BASE + 0x1004);
-    assert_eq!(img.read(BASE + 0x3000, 4).unwrap(), [0, 0, 0, 0], ".bss is zeros");
+    assert_eq!(
+        img.read(BASE + 0x3000, 4).unwrap(),
+        [0, 0, 0, 0],
+        ".bss is zeros"
+    );
 }

@@ -1,7 +1,8 @@
-// Indeo Video 5 (IV50) decoder.
+// Indeo Video 4 (IV41) and 5 (IV50) decoder.
 //
-// A port of FFmpeg's Indeo 5 decoder: libavcodec/indeo5.c, libavcodec/ivi.c and
-// libavcodec/ivi_dsp.c (Copyright (c) 2009 Maxim Poliakovski), part of FFmpeg.
+// A port of FFmpeg's Indeo 4 and 5 decoders: libavcodec/indeo4.c, libavcodec/indeo5.c,
+// libavcodec/ivi.c and libavcodec/ivi_dsp.c (Copyright (c) 2009-2011 Maxim Poliakovski), part
+// of FFmpeg.
 //
 // This library is free software; you can redistribute it and/or modify it under the terms of
 // the GNU Lesser General Public License as published by the Free Software Foundation; either
@@ -9,7 +10,8 @@
 // hope that it will be useful, but WITHOUT ANY WARRANTY; see the GNU Lesser General Public
 // License (the file COPYING in this crate) for more details.
 
-//! Decoder for Intel Indeo Video 5 (FOURCC `IV50`), as found in AVI files of the late 1990s.
+//! Decoder for Intel Indeo Video 4 (FOURCC `IV41`) and 5 (`IV50`), as found in AVI files of
+//! the late 1990s: [`Decoder::indeo4`], [`Decoder::new`] (Indeo 5).
 //!
 //! Feed it one AVI video chunk at a time with [`Decoder::decode`], then read the picture with
 //! [`Decoder::planes`] (YUV 4:2:0) or [`Decoder::to_rgb`].
@@ -21,30 +23,31 @@ mod bits;
 mod dsp;
 mod ivi;
 mod tables;
+mod tables4;
 
 use std::fmt;
 
 /// Why a frame could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// The data is broken (or not Indeo 5).
+    /// The data is broken (or not Indeo).
     InvalidData(&'static str),
-    /// A feature of Indeo 5 this decoder (like FFmpeg's) does not have.
+    /// A feature of Indeo this decoder (like FFmpeg's) does not have.
     Unsupported(&'static str),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Error::InvalidData(what) => write!(f, "invalid Indeo 5 data: {what}"),
-            Error::Unsupported(what) => write!(f, "unsupported Indeo 5 feature: {what}"),
+            Error::InvalidData(what) => write!(f, "invalid Indeo data: {what}"),
+            Error::Unsupported(what) => write!(f, "unsupported Indeo feature: {what}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
 
-/// An Indeo 5 video decoder.
+/// An Indeo 4 or 5 video decoder.
 pub struct Decoder {
     ivi: ivi::Ivi,
     width: usize,
@@ -55,14 +58,33 @@ pub struct Decoder {
     // the decoder's own quarter-size chroma, before scaling up
     u410: Vec<u8>,
     v410: Vec<u8>,
+    /// Indeo 4 B-frame mode: the inter frame decoded along with the key frame, shown later
+    held: Option<Held>,
+}
+
+/// A decoded picture as the codec gives it (Y, U and V at quarter size).
+struct Held {
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
 }
 
 impl Decoder {
     /// A decoder for a video of this size (from the AVI header). The stream's key frames
     /// carry the size too; if it differs, the stream wins (see [`Decoder::width`]).
     pub fn new(width: u32, height: u32) -> Decoder {
+        Decoder::with_version(ivi::Version::Indeo5, width, height)
+    }
+
+    /// An Indeo 4 decoder (the size from the AVI header; every frame carries its own).
+    pub fn indeo4(width: u32, height: u32) -> Decoder {
+        Decoder::with_version(ivi::Version::Indeo4, width, height)
+    }
+
+    fn with_version(version: ivi::Version, width: u32, height: u32) -> Decoder {
         let mut d = Decoder {
-            ivi: ivi::Ivi::new(width, height),
+            ivi: ivi::Ivi::new(version, width, height),
+            held: None,
             width: 0,
             height: 0,
             y: Vec::new(),
@@ -91,24 +113,57 @@ impl Decoder {
         self.v410 = vec![128; width.div_ceil(4) * height.div_ceil(4)];
     }
 
-    /// Decode one AVI frame's data (a whole IV50 frame). Returns Ok(true) when a picture was
+    /// Decode one AVI frame's data (a whole frame). Returns Ok(true) when a picture was
     /// produced, Ok(false) for frames that produce none (empty chunks, null frames: the
     /// previous picture stays), Err on corrupt data. Never panics on bad input.
     pub fn decode(&mut self, data: &[u8]) -> Result<bool, Error> {
         if data.is_empty() {
             return Ok(false);
         }
-        if !self.ivi.decode_frame(data)? {
-            return Ok(false);
+        match self.ivi.decode_frame(data)? {
+            ivi::Decoded::Nothing => return Ok(false),
+            ivi::Decoded::Picture => {
+                let (w, h) = self.ivi.size();
+                self.resize(w as usize, h as usize);
+                self.ivi.output(&mut self.y, &mut self.u410, &mut self.v410);
+            }
+            ivi::Decoded::PictureThen(at) => {
+                // show the key frame now; the inter frame sent with it waits for NULL_LAST
+                let (w, h) = self.ivi.size();
+                self.resize(w as usize, h as usize);
+                self.ivi.output(&mut self.y, &mut self.u410, &mut self.v410);
+                self.held = None;
+                if let Ok(ivi::Decoded::Picture) = self.ivi.decode_frame(&data[at..])
+                    && self.ivi.size() == (w, h)
+                {
+                    let mut held = Held {
+                        y: vec![0; self.y.len()],
+                        u: vec![0; self.u410.len()],
+                        v: vec![0; self.v410.len()],
+                    };
+                    self.ivi.output(&mut held.y, &mut held.u, &mut held.v);
+                    self.held = Some(held);
+                }
+            }
+            ivi::Decoded::ShowHeld => {
+                let Some(held) = self.held.take() else {
+                    return Ok(false);
+                };
+                self.y = held.y;
+                self.u410 = held.u;
+                self.v410 = held.v;
+            }
         }
-        let (w, h) = self.ivi.size();
-        self.resize(w as usize, h as usize);
-        self.ivi.output(&mut self.y, &mut self.u410, &mut self.v410);
+        self.upsample();
+        Ok(true)
+    }
+
+    /// Scale the decoded chroma up to half size.
+    fn upsample(&mut self) {
         let (cw, ch) = (self.width.div_ceil(4), self.height.div_ceil(4));
         let (w2, h2) = (self.width.div_ceil(2), self.height.div_ceil(2));
         upsample_chroma(&self.u410, cw, ch, &mut self.u, w2, h2);
         upsample_chroma(&self.v410, cw, ch, &mut self.v, w2, h2);
-        Ok(true)
     }
 
     /// Picture width in pixels.

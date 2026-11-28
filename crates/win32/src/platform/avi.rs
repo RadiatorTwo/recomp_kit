@@ -1,11 +1,17 @@
 //! Video for Windows, as far as games play AVI files with it themselves: AVIFIL32's stream
 //! functions read the file (`AVIStreamOpenFromFileA`, `AVIStreamInfoA`, `AVIStreamReadFormat`,
 //! `AVIStreamRead`), MSVFW32's decompressor turns a frame into the game's pixel format
-//! (`ICLocate`, `ICDecompress`). Codecs: Cinepak (`cinepak.rs`) and Indeo 5 (the `indeo` crate).
+//! (`ICLocate`, `ICDecompress`). Codecs: Cinepak (`cinepak.rs`), Indeo 4 and 5 (the `indeo`
+//! crate).
 //!
 //! Recoil (0x463f70): opens the video stream, reads its format, finds a decompressor to its own
 //! 16-bit (BI_BITFIELDS) or 24-bit format, then reads and decompresses frame after frame; the
 //! sound stream (PCM) it reads in one piece and plays through DirectSound.
+//!
+//! POD (0x48f600): opens the file (`AVIFileOpenA`), takes every stream (`AVIFileGetStream`),
+//! and lets AVIFIL32 decompress the video (`AVIStreamGetFrameOpen` with no wanted format,
+//! `AVIStreamGetFrame`: a packed 24-bit DIB it copies to the screen itself); the frame to show
+//! follows the clock (`AVIStreamTimeToSample`).
 
 use super::{Import, arg, host_path, log, mem};
 use recomp::rt::Cpu;
@@ -90,11 +96,13 @@ impl Stream {
 /// The streams of an AVI file: RIFF 'AVI ', LIST 'hdrl' with a LIST 'strl' per stream
 /// (strh, strf), LIST 'movi' with the data chunks ('00dc', '01wb': stream number, type).
 fn parse(file: Arc<Vec<u8>>) -> Vec<Stream> {
+    parse_file(file).1
+}
+
+/// The file's main header (`avih`) and its streams.
+fn parse_file(file: Arc<Vec<u8>>) -> (Vec<u8>, Vec<Stream>) {
     let d = &file[..];
-    let le = |at: usize| {
-        d.get(at..at + 4)
-            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) as usize
-    };
+    let mut avih = Vec::new();
     let mut streams: Vec<Stream> = Vec::new();
     let mut chunks: Vec<Vec<(usize, usize)>> = Vec::new();
     // walk chunks in [at, end), going into LISTs
@@ -113,10 +121,10 @@ fn parse(file: Arc<Vec<u8>>) -> Vec<Stream> {
         }
     }
     if d.len() < 12 || &d[0..4] != b"RIFF" || &d[8..12] != b"AVI " {
-        return streams;
+        return (avih, streams);
     }
-    let _ = le;
     walk(d, 12, d.len(), &mut |id, at, len| match id {
+        b"avih" => avih = d[at..at + len].to_vec(),
         b"strh" => {
             streams.push(Stream {
                 header: d[at..at + len].to_vec(),
@@ -142,7 +150,7 @@ fn parse(file: Arc<Vec<u8>>) -> Vec<Stream> {
     for (s, c) in streams.iter_mut().zip(chunks) {
         s.chunks = c;
     }
-    streams
+    (avih, streams)
 }
 
 /// A decompressor.
@@ -151,8 +159,106 @@ enum Codec {
     Indeo(Box<indeo::Decoder>),
 }
 
+impl Codec {
+    /// A decompressor for a video of this compression and size.
+    fn new(comp: u32, w: u32, h: u32) -> Option<Codec> {
+        Some(match &comp.to_le_bytes() {
+            b"cvid" | b"CVID" => Codec::Cinepak(super::cinepak::Decoder::new(w, h)),
+            b"IV41" | b"iv41" => Codec::Indeo(Box::new(indeo::Decoder::indeo4(w, h))),
+            b"IV50" | b"iv50" => Codec::Indeo(Box::new(indeo::Decoder::new(w, h))),
+            f => {
+                log!("warn: no decompressor for {}", String::from_utf8_lossy(f));
+                return None;
+            }
+        })
+    }
+
+    /// Decode one frame (an empty one leaves the picture as it is).
+    fn decode(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        match self {
+            Codec::Cinepak(d) => {
+                d.decode(data);
+            }
+            Codec::Indeo(d) => {
+                if let Err(e) = d.decode(data) {
+                    log!("warn: Indeo frame: {e}");
+                }
+            }
+        }
+    }
+
+    /// The picture as 0x00RRGGBB, `w` x `h` (what the stream's header says).
+    fn picture(&self, rgb: &mut Vec<u32>, w: usize, h: usize) {
+        match self {
+            Codec::Cinepak(d) => {
+                rgb.clear();
+                rgb.extend_from_slice(d.pixels());
+            }
+            Codec::Indeo(d) => {
+                rgb.resize(w * h, 0);
+                if (d.width() as usize, d.height() as usize) == (w, h) {
+                    d.to_rgb(rgb);
+                }
+            }
+        }
+        rgb.resize(w * h, 0);
+    }
+}
+
+/// The video codecs this layer decodes, as Windows registers them: SYSTEM.INI [Drivers32]
+/// `VIDC.<fourcc>` = the driver DLL in the system folder.
+const CODEC_DRIVERS: &[(&str, &str)] = &[
+    ("VIDC.CVID", "iccvid.dll"),
+    ("VIDC.IV41", "ir41_32.dll"),
+    ("VIDC.IV50", "ir50_32.dll"),
+];
+
+/// SYSTEM.INI [Drivers32]'s entry for an installed codec (games check it before they play).
+pub fn codec_driver(key: &str) -> Option<&'static str> {
+    CODEC_DRIVERS
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|&(_, dll)| dll)
+}
+
+/// Whether a guest path names one of the codecs' driver DLLs in the system folder: they
+/// "exist" (games look for the file, never load it).
+pub fn is_codec_dll(path: &str) -> bool {
+    let path = path.replace('/', "\\");
+    let Some((dir, name)) = path.rsplit_once('\\') else {
+        return false;
+    };
+    dir.eq_ignore_ascii_case(r"C:\WINDOWS\SYSTEM")
+        && CODEC_DRIVERS
+            .iter()
+            .any(|(_, dll)| dll.eq_ignore_ascii_case(name))
+}
+
+/// An open AVI file (AVIFileOpenA): its main header and streams.
+struct File {
+    avih: Vec<u8>,
+    streams: Vec<Arc<Stream>>,
+}
+
+/// AVIStreamGetFrameOpen's object: the stream's decompressor and the DIB it fills.
+struct GetFrame {
+    stream: Arc<Stream>,
+    codec: Codec,
+    /// the frame decoded last
+    pos: Option<u32>,
+    /// guest memory: BITMAPINFOHEADER, then 24-bit pixels, bottom row first
+    dib: u32,
+    width: usize,
+    height: usize,
+}
+
 struct State {
     streams: BTreeMap<u32, Arc<Stream>>,
+    files: BTreeMap<u32, File>,
+    get_frames: BTreeMap<u32, GetFrame>,
     codecs: BTreeMap<u32, Codec>,
     next: u32,
     /// the size of what AVIStreamRead last put at each buffer (ICDecompress gets no size)
@@ -163,6 +269,8 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     streams: BTreeMap::new(),
+    files: BTreeMap::new(),
+    get_frames: BTreeMap::new(),
     codecs: BTreeMap::new(),
     next: 1,
     read_size: BTreeMap::new(),
@@ -173,9 +281,12 @@ fn st() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Handles for streams and decompressors (the game only passes them back).
+/// Handles for streams, decompressors, files and frame getters (the game only passes them
+/// back).
 const STREAM_BASE: u32 = 0x7a00_0000;
 const CODEC_BASE: u32 = 0x7b00_0000;
+const FILE_BASE: u32 = 0x7c00_0000;
+const GETFRAME_BASE: u32 = 0x7d00_0000;
 
 fn with_stream<R>(h: u32, f: impl FnOnce(&Stream) -> R) -> Option<R> {
     let s = st().streams.get(&h).cloned()?;
@@ -337,14 +448,8 @@ fn ic_locate(c: &mut Cpu) -> u32 {
         return 0;
     }
     let (w, h, comp) = bitmap(input);
-    let (w, hh) = (w, (h as i32).unsigned_abs());
-    let codec = match &comp.to_le_bytes() {
-        b"cvid" | b"CVID" => Codec::Cinepak(super::cinepak::Decoder::new(w, hh)),
-        b"IV50" | b"iv50" => Codec::Indeo(Box::new(indeo::Decoder::new(w, hh))),
-        f => {
-            log!("warn: no decompressor for {}", String::from_utf8_lossy(f));
-            return 0;
-        }
+    let Some(codec) = Codec::new(comp, w, (h as i32).unsigned_abs()) else {
+        return 0;
     };
     let mut g = st();
     let id = CODEC_BASE + g.next;
@@ -374,34 +479,237 @@ fn ic_decompress(c: &mut Cpu) -> u32 {
     let Some(codec) = codecs.get_mut(&id) else {
         return ICERR_BADFORMAT;
     };
-    let (w, h) = match codec {
-        Codec::Cinepak(d) => {
-            if !input.is_empty() {
-                d.decode(&input);
-            }
-            rgb.clear();
-            rgb.extend_from_slice(d.pixels());
-            let (ow, oh, _) = bitmap(out_fmt);
-            (ow as usize, (oh as i32).unsigned_abs() as usize)
-        }
-        Codec::Indeo(d) => {
-            if !input.is_empty() {
-                if let Err(e) = d.decode(&input) {
-                    log!("warn: Indeo 5 frame: {e:?}");
-                }
-            }
-            let (ow, oh, _) = bitmap(out_fmt);
-            let (ow, oh) = (ow as usize, (oh as i32).unsigned_abs() as usize);
-            rgb.resize(ow * oh, 0);
-            d.to_rgb(rgb);
-            (ow, oh)
-        }
-    };
-    if rgb.len() < w * h {
-        return ICERR_BADFORMAT;
-    }
+    codec.decode(&input);
+    let (ow, oh, _) = bitmap(out_fmt);
+    let (w, h) = (ow as usize, (oh as i32).unsigned_abs() as usize);
+    codec.picture(rgb, w, h);
     write_pixels(rgb, w, h, out_fmt, bits);
     ICERR_OK
+}
+
+/// AVIFileOpenA(out file, name, mode, handler).
+fn file_open(c: &mut Cpu) -> u32 {
+    let (out, name) = (arg(c, 0), super::cstr(arg(c, 1)));
+    let m = mem();
+    if out != 0 {
+        m.wr32(out, 0);
+    }
+    let Ok(data) = std::fs::read(host_path(&name)) else {
+        log!("AVI {name}: not found");
+        return AVIERR_FILEOPEN;
+    };
+    if super::trace_api() {
+        log!("AVIFileOpenA {name}");
+    }
+    let (avih, streams) = parse_file(Arc::new(data));
+    if streams.is_empty() {
+        log!("AVI {name}: no streams");
+        return AVIERR_FILEOPEN;
+    }
+    let mut g = st();
+    let h = FILE_BASE + g.next;
+    g.next += 1;
+    let streams = streams.into_iter().map(Arc::new).collect();
+    g.files.insert(h, File { avih, streams });
+    if out != 0 {
+        m.wr32(out, h);
+    }
+    0
+}
+
+fn file_release(c: &mut Cpu) -> u32 {
+    st().files.remove(&arg(c, 0));
+    0
+}
+
+/// AVIFileInfoA(file, AVIFILEINFOA*, size): from the main header.
+fn file_info(c: &mut Cpu) -> u32 {
+    let (h, p, size) = (arg(c, 0), arg(c, 1), arg(c, 2));
+    let g = st();
+    let Some(f) = g.files.get(&h) else {
+        return AVIERR_BADPARAM;
+    };
+    let hdr = |at: usize| {
+        f.avih
+            .get(at..at + 4)
+            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let mut info = vec![0u8; 0x6c];
+    let mut put = |at: usize, v: u32| info[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    put(0x00, hdr(4)); // max bytes per second
+    put(0x04, hdr(12)); // flags
+    put(0x08, 3); // caps: can read, can write
+    put(0x0c, f.streams.len() as u32);
+    put(0x10, hdr(28)); // suggested buffer size
+    put(0x14, hdr(32)); // width
+    put(0x18, hdr(36)); // height
+    put(0x1c, hdr(0).max(1)); // scale: microseconds per frame
+    put(0x20, 1_000_000); // rate
+    put(0x24, hdr(16)); // length in frames
+    let name = b"AVI";
+    info[0x2c..0x2c + name.len()].copy_from_slice(name);
+    let n = (size as usize).min(info.len());
+    mem().slice(p, n).copy_from_slice(&info[..n]);
+    0
+}
+
+/// AVIFileGetStream(file, out stream, type (0: any), which of that type).
+fn file_get_stream(c: &mut Cpu) -> u32 {
+    let (h, out, kind, which) = (arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3));
+    let m = mem();
+    m.wr32(out, 0);
+    let mut g = st();
+    let Some(f) = g.files.get(&h) else {
+        return AVIERR_BADPARAM;
+    };
+    let Some(s) = f
+        .streams
+        .iter()
+        .filter(|s| kind == 0 || s.kind() == kind)
+        .nth(which as usize)
+        .cloned()
+    else {
+        return AVIERR_NODATA;
+    };
+    let sh = STREAM_BASE + g.next;
+    g.next += 1;
+    g.streams.insert(sh, s);
+    m.wr32(out, sh);
+    0
+}
+
+/// AVIStreamStart: the first sample.
+fn stream_start(c: &mut Cpu) -> u32 {
+    with_stream(arg(c, 0), |s| s.u32(0x1c)).unwrap_or(u32::MAX)
+}
+
+/// The stream's rate as (scale, rate): samples per second = rate / scale.
+fn rate(s: &Stream) -> (i64, i64) {
+    (s.u32(0x14).max(1) as i64, s.u32(0x18).max(1) as i64)
+}
+
+/// AVIStreamSampleToTime(stream, sample): milliseconds.
+fn stream_sample_to_time(c: &mut Cpu) -> u32 {
+    let sample = arg(c, 1) as i32 as i64;
+    with_stream(arg(c, 0), |s| {
+        let (scale, rate) = rate(s);
+        (sample * scale * 1000 / rate) as i32 as u32
+    })
+    .unwrap_or(u32::MAX)
+}
+
+/// AVIStreamTimeToSample(stream, milliseconds): the sample shown at that time.
+fn stream_time_to_sample(c: &mut Cpu) -> u32 {
+    let time = arg(c, 1) as i32 as i64;
+    with_stream(arg(c, 0), |s| {
+        let (scale, rate) = rate(s);
+        (time * rate / (scale * 1000)) as i32 as u32
+    })
+    .unwrap_or(u32::MAX)
+}
+
+/// AVIStreamGetFrameOpen(stream, wanted format or null): a decompressor to a 24-bit DIB of
+/// the video's size (what the game gets for "any format").
+fn get_frame_open(c: &mut Cpu) -> u32 {
+    let (h, wanted) = (arg(c, 0), arg(c, 1));
+    let Some(stream) = st().streams.get(&h).cloned() else {
+        return 0;
+    };
+    if stream.format.len() < 20 {
+        return 0;
+    }
+    let fmt = |at: usize| u32::from_le_bytes(stream.format[at..at + 4].try_into().unwrap());
+    let (w, hh, comp) = (fmt(4), (fmt(8) as i32).unsigned_abs(), fmt(16));
+    if wanted != 0 {
+        let m = mem();
+        let bpp = m.rd16(wanted + 14);
+        if (m.rd32(wanted + 16), bpp) != (0, 24) && bpp != 0 {
+            log!("warn: AVIStreamGetFrameOpen: wanted {bpp} bits, giving 24");
+        }
+    }
+    let Some(codec) = Codec::new(comp, w, hh) else {
+        return 0;
+    };
+    let (wu, hu) = (w as usize, hh as usize);
+    let stride = (wu * 3 + 3) & !3;
+    let dib = super::alloc((40 + stride * hu) as u32);
+    if dib == 0 {
+        return 0;
+    }
+    let m = mem();
+    m.wr32(dib, 40);
+    m.wr32(dib + 4, w);
+    m.wr32(dib + 8, hh); // positive: bottom row first
+    m.wr16(dib + 12, 1);
+    m.wr16(dib + 14, 24);
+    m.wr32(dib + 20, (stride * hu) as u32);
+    let mut g = st();
+    let id = GETFRAME_BASE + g.next;
+    g.next += 1;
+    g.get_frames.insert(
+        id,
+        GetFrame {
+            stream,
+            codec,
+            pos: None,
+            dib,
+            width: wu,
+            height: hu,
+        },
+    );
+    id
+}
+
+/// AVIStreamGetFrame(getter, position): the frame as a packed DIB (header, pixels). Frames
+/// between the last one and this are decoded too (inter frames need them); going back starts
+/// again at the first frame.
+fn get_frame(c: &mut Cpu) -> u32 {
+    let (id, pos) = (arg(c, 0), arg(c, 1));
+    let mut g = st();
+    let State {
+        get_frames, rgb, ..
+    } = &mut *g;
+    let Some(gf) = get_frames.get_mut(&id) else {
+        return 0;
+    };
+    let start = gf.stream.u32(0x1c);
+    let Some(want) = pos.checked_sub(start) else {
+        return 0;
+    };
+    let last = gf.stream.chunks.len() as u32;
+    if last == 0 {
+        return 0;
+    }
+    let want = want.min(last - 1);
+    let from = match gf.pos {
+        Some(p) if p <= want => p + 1,
+        _ => {
+            let (w, h) = (gf.width as u32, gf.height as u32);
+            let comp = u32::from_le_bytes(gf.stream.format[16..20].try_into().unwrap());
+            match Codec::new(comp, w, h) {
+                Some(codec) => gf.codec = codec,
+                None => return 0,
+            }
+            0
+        }
+    };
+    for n in from..=want {
+        let (at, len) = gf.stream.chunks[n as usize];
+        gf.codec.decode(&gf.stream.file[at..at + len]);
+    }
+    if gf.pos != Some(want) {
+        gf.pos = Some(want);
+        gf.codec.picture(rgb, gf.width, gf.height);
+        write_pixels(rgb, gf.width, gf.height, gf.dib, gf.dib + 40);
+    }
+    gf.dib
+}
+
+fn get_frame_close(c: &mut Cpu) -> u32 {
+    if let Some(gf) = st().get_frames.remove(&arg(c, 0)) {
+        super::free(gf.dib);
+    }
+    0
 }
 
 /// Put an 0x00RRGGBB picture into a DIB: 16 bits (BI_RGB 555, or BI_BITFIELDS with the masks
@@ -466,9 +774,59 @@ pub const IMPORTS: &[Import] = &[
     ("AVIStreamLength", 1, stream_length),
     ("AVIStreamReadFormat", 4, stream_read_format),
     ("AVIStreamRead", 7, stream_read),
+    ("AVIStreamStart", 1, stream_start),
+    ("AVIStreamSampleToTime", 2, stream_sample_to_time),
+    ("AVIStreamTimeToSample", 2, stream_time_to_sample),
+    ("AVIFileOpenA", 4, file_open),
+    ("AVIFileRelease", 1, file_release),
+    ("AVIFileInfoA", 3, file_info),
+    ("AVIFileGetStream", 4, file_get_stream),
+    ("AVIStreamGetFrameOpen", 2, get_frame_open),
+    ("AVIStreamGetFrame", 2, get_frame),
+    ("AVIStreamGetFrameClose", 1, get_frame_close),
     ("ICLocate", 5, ic_locate),
     ("ICClose", 1, ic_close),
     ("ICSendMessage", 4, ic_send_message),
     // cdecl: the caller removes the arguments
     ("ICDecompress", -1, ic_decompress),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sound of POD's intro (MS ADPCM) decodes as FFmpeg decodes it. Needs the game files
+    /// and an `ffmpeg` on the PATH.
+    #[test]
+    #[ignore = "needs POD's videos in game_files and ffmpeg"]
+    fn adpcm_like_ffmpeg() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../game_files/POD/DATA/BINARY/VIDEO/INTROPOD.AVI"
+        );
+        let streams = parse(Arc::new(std::fs::read(path).unwrap()));
+        let audio = streams
+            .iter()
+            .find(|s| s.kind() == u32::from_le_bytes(*b"auds"))
+            .unwrap();
+        let fmt = super::super::adpcm::Format::parse(&audio.format).unwrap();
+        // all bytes, the cut-off block at the end too
+        let ours = fmt.decode(&audio.read(0, audio.length() + 1));
+        let out = std::process::Command::new("ffmpeg")
+            .args([
+                "-v", "error", "-i", path, "-map", "0:a:0", "-f", "s16le", "-",
+            ])
+            .output()
+            .unwrap();
+        let theirs: Vec<i16> = out
+            .stdout
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        assert!(!ours.is_empty());
+        let n = ours.len().min(theirs.len());
+        let first = (0..n).find(|&i| ours[i] != theirs[i]);
+        assert_eq!(first, None, "{} / {} samples", ours.len(), theirs.len());
+        assert_eq!(ours.len(), theirs.len());
+    }
+}

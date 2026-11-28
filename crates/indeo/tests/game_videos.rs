@@ -1,9 +1,9 @@
-// Indeo Video 5 decoder: test with the game's own videos.
+// Indeo Video 4 and 5 decoder: test with the game's own videos.
 //
 // Part of the indeo crate, a port of FFmpeg's indeo5.c / ivi.c / ivi_dsp.c; licensed under the
 // GNU Lesser General Public License, version 2.1 or later (see COPYING).
 
-//! Decodes every frame of the Recoil videos (the player's own game files, not in the
+//! Decodes every frame of the Recoil and POD videos (the player's own game files, not in the
 //! repository) and writes a few frames as PNG files to the temp folder for looking at.
 //!
 //! Run: `cargo test --release -p indeo -- --include-ignored`
@@ -105,11 +105,12 @@ fn ffmpeg_frames(path: &Path) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-/// `game_files/Video` in the repository, or in a folder above it (for git worktrees).
+/// The video folder in `game_files` (Recoil: `Video`, POD: `POD/DATA/BINARY/VIDEO`), in the
+/// repository or in a folder above it (for git worktrees).
 fn video_dir() -> PathBuf {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     here.ancestors()
-        .map(|a| a.join("game_files/Video"))
+        .flat_map(|a| ["game_files/Video", "game_files/POD/DATA/BINARY/VIDEO"].map(|d| a.join(d)))
         .find(|p| p.is_dir())
         .unwrap_or_else(|| here.join("../../game_files/Video"))
 }
@@ -131,14 +132,19 @@ fn decode_game_videos() {
     for path in &names {
         let avi = read_avi(path);
         let name = path.file_stem().unwrap().to_string_lossy().to_string();
-        if !avi.codec.eq_ignore_ascii_case(b"IV50") {
+        let indeo4 = avi.codec.eq_ignore_ascii_case(b"IV41");
+        if !indeo4 && !avi.codec.eq_ignore_ascii_case(b"IV50") {
             println!(
                 "{name}: codec {:?}, skipped",
                 String::from_utf8_lossy(&avi.codec)
             );
             continue;
         }
-        let mut dec = Decoder::new(avi.width, avi.height);
+        let mut dec = if indeo4 {
+            Decoder::indeo4(avi.width, avi.height)
+        } else {
+            Decoder::new(avi.width, avi.height)
+        };
         let (mut pictures, mut none) = (0, 0);
         let mut errors = Vec::new();
 
@@ -235,7 +241,7 @@ fn decode_game_videos() {
     println!("PNGs in {}", out_dir.display());
     assert!(
         decoded_files > 0,
-        "no IV50 videos found in {}",
+        "no IV41 or IV50 videos found in {}",
         dir.display()
     );
 }

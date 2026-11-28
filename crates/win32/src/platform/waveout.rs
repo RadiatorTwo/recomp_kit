@@ -1,11 +1,12 @@
 //! waveOut: one output device that plays into the mixer's stream (`dsound::stream_*`). Smacker
-//! (SMACKW32.DLL) plays a video's sound this way.
+//! (SMACKW32.DLL) plays a video's sound this way, POD its videos' (MS ADPCM, decoded here as
+//! Windows' ACM would, `adpcm.rs`).
 //!
 //! A written header is marked done when the mixer has played its last frame: a host thread
-//! looks every few ms and then tells the game as asked at the open (nothing, an event or a
-//! function called with WOM_DONE).
+//! looks every few ms and then tells the game as asked at the open (nothing, an event, a
+//! function called with WOM_DONE or MM_WOM_DONE posted to a thread).
 
-use super::{Import, arg, dsound, guest_call, mem};
+use super::{Import, adpcm, arg, dsound, guest_call, mem};
 use recomp::rt::Cpu;
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -27,11 +28,18 @@ enum Callback {
     None,
     Event(u32),
     Function(u32, u32),
+    /// MM_WOM_* posted to a thread's queue (POD's sound thread waits in GetMessageA)
+    Thread(u32),
+    /// MM_WOM_* posted to a window (POD's videos)
+    Window(u32),
 }
 
 struct Device {
     channels: u32,
+    /// bits per sample of what the mixer gets (ADPCM: 16)
     bits: u32,
+    /// MS ADPCM: written blocks are decoded first
+    adpcm: Option<adpcm::Format>,
     callback: Callback,
     rate: u32,
     /// headers written and not done: (guest address, the stream's frame count at their end)
@@ -48,6 +56,9 @@ fn notify(cb: Callback, tc: Option<&mut Cpu>, msg: u32, hdr: u32) {
         Callback::Event(h) => {
             super::kernel32::set_event_state(h, true);
         }
+        // MM_WOM_OPEN, MM_WOM_CLOSE, MM_WOM_DONE have the WOM_* numbers
+        Callback::Thread(tid) => super::user32::post_to_thread(tid, msg, HANDLE, hdr),
+        Callback::Window(hwnd) => super::user32::post(hwnd, msg, HANDLE, hdr),
         Callback::Function(f, user) => {
             if let Some(tc) = tc {
                 guest_call(tc, f, &[HANDLE, msg, user, hdr, 0]);
@@ -106,9 +117,19 @@ fn open(c: &mut Cpu) -> u32 {
     let tag = m.rd16(fmt) as u32;
     let channels = m.rd16(fmt + 2) as u32;
     let rate = m.rd32(fmt + 4);
-    let bits = m.rd16(fmt + 14) as u32;
-    if tag != 1 || !(1..=2).contains(&channels) || !(bits == 8 || bits == 16) || rate == 0 {
-        super::log!("warn: waveOutOpen: format {tag} {channels}ch {rate} Hz {bits} bits not played");
+    let mut bits = m.rd16(fmt + 14) as u32;
+    // MS ADPCM: the format with its extension (cbSize after the 18 bytes)
+    let adpcm = (tag == 2)
+        .then(|| adpcm::Format::parse(m.slice(fmt, 18 + m.rd16(fmt + 16) as usize)))
+        .flatten();
+    if adpcm.is_some() {
+        bits = 16;
+    }
+    let pcm = tag == 1 || adpcm.is_some();
+    if !pcm || !(1..=2).contains(&channels) || !(bits == 8 || bits == 16) || rate == 0 {
+        super::log!(
+            "warn: waveOutOpen: format {tag} {channels}ch {rate} Hz {bits} bits not played"
+        );
         return BADFORMAT;
     }
     if flags & 1 != 0 {
@@ -117,13 +138,23 @@ fn open(c: &mut Cpu) -> u32 {
     let callback = match flags & 0x7_0000 {
         0x5_0000 => Callback::Event(cb),
         0x3_0000 => Callback::Function(cb, inst),
+        0x2_0000 => Callback::Thread(cb),
+        0x1_0000 => Callback::Window(cb),
         0 => Callback::None,
         k => {
             super::log!("warn: waveOutOpen: callback kind {k:#x} not supported, none used");
             Callback::None
         }
     };
-    super::log!("waveOut: {rate} Hz, {channels} channels, {bits} bits, callback {:#x}", flags & 0x7_0000);
+    super::log!(
+        "waveOut: {rate} Hz, {channels} channels, {}, callback {:#x}",
+        if adpcm.is_some() {
+            "MS ADPCM".to_string()
+        } else {
+            format!("{bits} bits")
+        },
+        flags & 0x7_0000
+    );
     let epoch = {
         let mut e = EPOCH.lock().unwrap();
         *e += 1;
@@ -133,6 +164,7 @@ fn open(c: &mut Cpu) -> u32 {
     *DEV.lock().unwrap() = Some(Device {
         channels,
         bits,
+        adpcm,
         rate,
         callback,
         queue: VecDeque::new(),
@@ -211,7 +243,16 @@ fn write(c: &mut Cpu) -> u32 {
     let (data, len) = (m.rd32(h), m.rd32(h + 4));
     let mut g = DEV.lock().unwrap();
     let d = g.as_mut().unwrap();
-    let bytes = m.slice(data, len as usize);
+    let decoded;
+    let mut bytes = &*m.slice(data, len as usize);
+    if let Some(f) = &d.adpcm {
+        decoded = f
+            .decode(bytes)
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect::<Vec<u8>>();
+        bytes = &decoded;
+    }
     let frames: Vec<[f32; 2]> = match (d.bits, d.channels) {
         (16, ch) => bytes
             .chunks_exact(2 * ch as usize)
@@ -240,8 +281,86 @@ fn write(c: &mut Cpu) -> u32 {
 fn set_volume(c: &mut Cpu) -> u32 {
     let v = arg(c, 1);
     let l = (v & 0xffff).max(v >> 16) as f32 / 65535.0;
-    let db100 = if l <= 0.0 { -10000 } else { (2000.0 * l.log10()) as i32 };
+    let db100 = if l <= 0.0 {
+        -10000
+    } else {
+        (2000.0 * l.log10()) as i32
+    };
     dsound::stream_volume(db100);
+    NOERROR
+}
+
+/// waveOutPause / waveOutRestart (h)
+fn pause(c: &mut Cpu) -> u32 {
+    if !is_open(c) {
+        return INVALHANDLE;
+    }
+    dsound::stream_pause(true);
+    NOERROR
+}
+fn restart(c: &mut Cpu) -> u32 {
+    if !is_open(c) {
+        return INVALHANDLE;
+    }
+    dsound::stream_pause(false);
+    NOERROR
+}
+
+/// waveOutGetPosition(h, &mmtime, size): what was played since the open or the last reset,
+/// in the unit asked for (milliseconds, samples or bytes; anything else gets bytes).
+fn get_position(c: &mut Cpu) -> u32 {
+    if !is_open(c) {
+        return INVALHANDLE;
+    }
+    let t = arg(c, 1);
+    let (rate, align, adpcm) = {
+        let g = DEV.lock().unwrap();
+        let d = g.as_ref().unwrap();
+        let adpcm = d
+            .adpcm
+            .as_ref()
+            .map(|f| (f.block_align as u64, f.samples_per_block as u64));
+        (d.rate as u64, (d.channels * d.bits / 8) as u64, adpcm)
+    };
+    let played = dsound::stream_state().1;
+    let m = mem();
+    // bytes of what the game wrote (ADPCM: whole blocks played)
+    let bytes = match adpcm {
+        Some((block, samples)) => played / samples * block,
+        None => played * align,
+    };
+    let (kind, v) = match m.rd32(t) {
+        1 => (1, played * 1000 / rate),
+        2 => (2, played),
+        _ => (4, bytes),
+    };
+    m.wr32(t, kind);
+    m.wr32(t + 4, v as u32);
+    NOERROR
+}
+
+/// waveOutGetDevCapsA(device, &caps, size): one stereo 16-bit device with a volume control.
+fn get_dev_caps(c: &mut Cpu) -> u32 {
+    let (p, n) = (arg(c, 1), arg(c, 2));
+    // WAVEOUTCAPSA: mid, pid, driver version, name[32], formats, channels, reserved, support
+    let mut caps = vec![0u8; 52];
+    caps[0] = 1;
+    caps[8..16].copy_from_slice(b"Wave Out");
+    caps[40..44].copy_from_slice(&0xfffu32.to_le_bytes()); // every 8/16-bit PCM format
+    caps[44] = 2;
+    caps[48..52].copy_from_slice(&(0x4u32 | 0x8 | 0x20).to_le_bytes()); // volume, left/right, sample accurate
+    let k = (n as usize).min(caps.len());
+    mem().slice(p, k).copy_from_slice(&caps[..k]);
+    NOERROR
+}
+
+/// waveOutGetErrorTextA(error, buf, n)
+fn get_error_text(c: &mut Cpu) -> u32 {
+    super::put_cstr(
+        arg(c, 1),
+        &format!("waveOut error {}", arg(c, 0)),
+        arg(c, 2),
+    );
     NOERROR
 }
 
@@ -266,4 +385,9 @@ pub const IMPORTS: &[Import] = &[
     ("waveOutWrite", 3, write),
     ("waveOutReset", 1, reset),
     ("waveOutSetVolume", 2, set_volume),
+    ("waveOutPause", 1, pause),
+    ("waveOutRestart", 1, restart),
+    ("waveOutGetPosition", 3, get_position),
+    ("waveOutGetDevCapsA", 3, get_dev_caps),
+    ("waveOutGetErrorTextA", 3, get_error_text),
 ];

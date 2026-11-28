@@ -1,7 +1,7 @@
-// Indeo Video 5 decoder: headers, bands, tiles, macroblocks and blocks.
+// Indeo Video 4 and 5 decoder: headers, bands, tiles, macroblocks and blocks.
 //
-// Ported from FFmpeg's libavcodec/indeo5.c and libavcodec/ivi.c
-// (Copyright (c) 2009 Maxim Poliakovski).
+// Ported from FFmpeg's libavcodec/indeo4.c, libavcodec/indeo5.c and libavcodec/ivi.c
+// (Copyright (c) 2009-2011 Maxim Poliakovski).
 //
 // This library is free software; you can redistribute it and/or modify it under the terms of
 // the GNU Lesser General Public License as published by the Free Software Foundation; either
@@ -19,8 +19,10 @@
 //! - Each block is either intra (transform coefficients only) or inter (a motion-compensated
 //!   piece of the previous picture plus a coded difference).
 //!
-//! Key frames (INTRA) start with a GOP header that sets the picture layout for the frames
-//! after it. Three buffers per band hold the picture being decoded and the reference picture.
+//! Indeo 5 key frames (INTRA) start with a GOP header that sets the picture layout for the
+//! frames after it; Indeo 4 sends the layout in every picture header and each band names its
+//! own transform, scan order and quant matrix. Indeo 4 also has B-frames (a second reference
+//! picture). Up to four buffers per band hold the picture being decoded and the references.
 
 use std::sync::OnceLock;
 
@@ -28,6 +30,43 @@ use crate::Error;
 use crate::bits::{BitReader, Vlc};
 use crate::dsp::{self, Transform};
 use crate::tables::*;
+use crate::tables4::*;
+
+/// Which codec the stream is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Version {
+    Indeo4,
+    Indeo5,
+}
+
+// Indeo 4 frame types.
+const IVI4_INTRA: u32 = 0;
+/// Intra frame with slightly different coding.
+const IVI4_INTRA1: u32 = 1;
+/// Inter frame, used as reference.
+const IVI4_INTER: u32 = 2;
+/// Bidirectional frame (two references).
+const IVI4_BIDIR: u32 = 3;
+/// Empty frames: the picture stays as it is.
+const IVI4_NULL_FIRST: u32 = 5;
+/// Empty frame that shows the inter frame sent along with the key frame before (B-frame mode).
+const IVI4_NULL_LAST: u32 = 6;
+const IVI4_PIC_SIZE_ESC: u32 = 7;
+
+/// What a decoded frame gives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Decoded {
+    /// No new picture (a null frame): the one before stays.
+    Nothing,
+    /// A new picture is ready.
+    Picture,
+    /// A picture, and an inter frame follows in the same chunk at this byte (Indeo 4 key
+    /// frames of B-frame streams): decode it after taking the picture; a later NULL_LAST
+    /// frame shows it.
+    PictureThen(usize),
+    /// Show the inter frame decoded along with the key frame before.
+    ShowHeld,
+}
 
 // Indeo 5 frame types.
 const FRAMETYPE_INTRA: u32 = 0;
@@ -137,13 +176,16 @@ struct MbInfo {
     ypos: i32,
     /// Where the macroblock starts in the band buffer.
     buf_offs: i32,
-    /// 0 intra, 1 inter.
+    /// 0 intra, 1 inter; Indeo 4 B-frames: 2 backward, 3 both ways.
     mb_type: u8,
     /// Coded block pattern: bit n set = block n has coefficients.
     cbp: u8,
     q_delta: i8,
     mv_x: i8,
     mv_y: i8,
+    /// The second motion vector (Indeo 4 B-frames).
+    b_mv_x: i8,
+    b_mv_y: i8,
 }
 
 #[derive(Clone, Default)]
@@ -193,8 +235,9 @@ struct Band {
     aheight: i32,
     /// Buffer width (aligned) = distance between rows.
     pitch: i32,
-    /// The three picture buffers (empty until used), each `pitch * aheight` values.
-    bufs: [Vec<i16>; 3],
+    /// The picture buffers (empty until used), each `pitch * aheight` values: 0 and 1 the
+    /// usual pair, 2 for Indeo 5's scalability, 3 Indeo 4's second reference.
+    bufs: [Vec<i16>; 4],
     /// The buffer decoded last (what is shown).
     cur: Option<usize>,
     is_empty: bool,
@@ -212,7 +255,13 @@ struct Band {
     rvmap_sel: usize,
     tiles: Vec<Tile>,
     transform: Transform,
+    /// Intra blocks predict their DC from the block before.
+    is_2d: bool,
     transform_size: i32,
+    /// Indeo 4: the quant matrix number from the band header.
+    quant_mat: usize,
+    /// Indeo 4: the band uses the picture's block codebook, not its own.
+    pic_blk_vlc: bool,
     intra_base: &'static [u16],
     inter_base: &'static [u16],
     intra_scale: &'static [u8],
@@ -245,7 +294,10 @@ impl Band {
             rvmap_sel: 8,
             tiles: Vec::new(),
             transform: Transform::default(),
+            is_2d: false,
             transform_size: 0,
+            quant_mat: 0,
+            pic_blk_vlc: false,
             intra_base: &[],
             inter_base: &[],
             intra_scale: &[],
@@ -312,6 +364,127 @@ impl Band {
         gb.align();
         Ok(())
     }
+
+    /// Decode an Indeo 4 band header (indeo4.c decode_band_hdr).
+    fn decode_header4(&mut self, gb: &mut BitReader, frame_type: u32) -> Result<(), Error> {
+        let plane = gb.bits(2) as usize;
+        let band_num = gb.bits(4) as usize;
+        if self.plane != plane || self.band_num != band_num {
+            return Err(bad("invalid band header sequence"));
+        }
+        self.is_empty = gb.bit();
+        if !self.is_empty {
+            let old_blk_size = self.blk_size;
+            // header size: not needed
+            if gb.bit() {
+                gb.skip(16);
+            }
+            let halfpel = gb.bits(2);
+            if halfpel >= 2 {
+                return Err(bad("invalid motion vector resolution"));
+            }
+            self.is_halfpel = halfpel == 1;
+            // checksum: only for debugging
+            if gb.bit() {
+                gb.skip(16);
+            }
+            let indx = gb.bits(2);
+            if indx == 3 {
+                return Err(bad("invalid block size"));
+            }
+            self.mb_size = 16 >> indx;
+            self.blk_size = 8 >> (indx >> 1);
+            self.inherit_mv = gb.bit();
+            self.inherit_qdelta = gb.bit();
+            self.glob_quant = gb.bits(5) as i32;
+
+            if !gb.bit() || frame_type == IVI4_INTRA {
+                let id = gb.bits(5);
+                let Some((transform, is_2d)) = Transform::indeo4(id) else {
+                    return Err(Error::Unsupported("Indeo 4 transform (DCT)"));
+                };
+                let size = if id < 10 { 8 } else { 4 };
+                if id < 10 && self.blk_size < 8 {
+                    return Err(bad("wrong transform size"));
+                }
+                if self.blk_size != size {
+                    return Err(bad("transform and block size mismatch"));
+                }
+                self.transform = transform;
+                self.is_2d = is_2d;
+                self.transform_size = size;
+
+                let scan_indx = gb.bits(4) as usize;
+                if scan_indx == 15 {
+                    return Err(Error::Unsupported("custom scan pattern"));
+                }
+                let scan_4x4 = (5..10).contains(&scan_indx);
+                if scan_4x4 != (self.blk_size == 4) {
+                    return Err(bad("mismatching scan table"));
+                }
+                self.scan = SCAN_INDEX_TO_TAB[scan_indx];
+
+                let quant_mat = gb.bits(5) as usize;
+                if quant_mat == 31 {
+                    return Err(Error::Unsupported("custom quant matrix"));
+                }
+                if quant_mat >= QUANT_INDEX_TO_TAB.len() {
+                    return Err(bad("invalid quant matrix"));
+                }
+                self.quant_mat = quant_mat;
+            } else if old_blk_size != self.blk_size {
+                return Err(bad("inherited block size does not match"));
+            }
+            if QUANT_INDEX_TO_TAB[self.quant_mat] > 4 && self.blk_size == 4 {
+                self.quant_mat = 0;
+                return Err(bad("invalid quant matrix for 4x4 blocks"));
+            }
+            if self.scan.len() != (self.blk_size * self.blk_size) as usize {
+                return Err(bad("mismatching scan table"));
+            }
+            if self.transform_size == 8 && self.blk_size < 8 {
+                return Err(bad("mismatching transform size"));
+            }
+
+            // the block codebook: the picture's, or the band's own
+            self.pic_blk_vlc = !gb.bit();
+            if !self.pic_blk_vlc {
+                self.blk_vlc.decode(gb, true)?;
+            }
+
+            self.rvmap_sel = if gb.bit() { gb.bits(3) as usize } else { 8 };
+
+            self.num_corr = 0;
+            if gb.bit() {
+                let n = gb.bits(8) as usize;
+                if n > 61 {
+                    return Err(bad("too many rvmap corrections"));
+                }
+                self.num_corr = n;
+                for c in &mut self.corr[..n * 2] {
+                    *c = gb.bits(8) as u8;
+                }
+            }
+        }
+
+        let q = QUANT_INDEX_TO_TAB[self.quant_mat] as usize;
+        if self.blk_size == 8 {
+            self.intra_base = &IVI4_QUANT_8X8_INTRA[q];
+            self.inter_base = &IVI4_QUANT_8X8_INTER[q];
+        } else {
+            let q = q.min(4);
+            self.intra_base = &IVI4_QUANT_4X4_INTRA[q];
+            self.inter_base = &IVI4_QUANT_4X4_INTER[q];
+        }
+        // Indeo 4 has no scale tables
+        self.intra_scale = &[];
+        self.inter_scale = &[];
+        gb.align();
+        if self.scan.is_empty() {
+            return Err(bad("scan pattern not set"));
+        }
+        Ok(())
+    }
 }
 
 /// Skip a header extension: byte counts, each followed by that many bytes, until a zero.
@@ -348,15 +521,26 @@ struct PicConfig {
 
 /// What macroblock and block decoding need to know about the frame.
 struct FrameInfo<'a> {
+    version: Version,
     frame_type: u32,
     frame_flags: u8,
     mb_vlc: &'a Vlc,
+    /// Indeo 4: the picture's block codebook (for bands that use it).
+    blk_vlc: Option<&'a Vlc>,
+    /// Indeo 4: the first luma band sends quant deltas for every macroblock.
+    in_q: bool,
     /// Macroblock size of the first luma band.
     luma_mb_size: i32,
 }
 
-/// The decoder state (FFmpeg's IVI45DecContext, Indeo 5 parts only).
+/// The decoder state (FFmpeg's IVI45DecContext).
 pub struct Ivi {
+    version: Version,
+    /// Indeo 4: the second reference buffer (B-frames).
+    b_ref_buf: usize,
+    /// Indeo 4: the picture's block codebook.
+    blk_vlc: HuffTab,
+    in_q: bool,
     /// Our copy of the run/value tables: bands patch them while they are decoded.
     rvmap_tabs: Box<[RvMap; 9]>,
     frame_type: u32,
@@ -373,7 +557,7 @@ pub struct Ivi {
     mb_vlc: HuffTab,
     gop_flags: u8,
     gop_invalid: bool,
-    buf_invalid: [bool; 3],
+    buf_invalid: [bool; 4],
 }
 
 /// Whether a picture size is acceptable (FFmpeg's av_image_check_size).
@@ -382,7 +566,7 @@ fn size_ok(w: i32, h: i32) -> bool {
 }
 
 impl Ivi {
-    pub fn new(width: u32, height: u32) -> Ivi {
+    pub fn new(version: Version, width: u32, height: u32) -> Ivi {
         let w = width.min(8191) as i32;
         let h = height.min(8191) as i32;
         let empty = || Plane {
@@ -391,6 +575,10 @@ impl Ivi {
             bands: Vec::new(),
         };
         let mut ivi = Ivi {
+            version,
+            b_ref_buf: 3,
+            blk_vlc: HuffTab::new(HuffKind::Blk),
+            in_q: false,
             rvmap_tabs: Box::new(RVMAP_TABS),
             frame_type: FRAMETYPE_INTRA,
             prev_frame_type: FRAMETYPE_INTRA,
@@ -416,8 +604,15 @@ impl Ivi {
             mb_vlc: HuffTab::new(HuffKind::Mb),
             gop_flags: 0,
             gop_invalid: true,
-            buf_invalid: [false; 3],
+            buf_invalid: [false; 4],
         };
+        if version == Version::Indeo4 {
+            // every picture header carries the layout: the first one sets up the planes
+            ivi.pic_conf = PicConfig::default();
+            ivi.gop_invalid = false;
+            ivi.ref_buf = 1;
+            return ivi;
+        }
         let conf = ivi.pic_conf;
         // a bad size here is not fatal: the first key frame sets the real one
         let _ = ivi.init_planes(&conf);
@@ -646,6 +841,7 @@ impl Ivi {
                     _ => (Transform::Slant4x4, &DIRECT_SCAN_4X4, 4),
                 };
                 band.transform = transform;
+                band.is_2d = transform.is_2d();
                 band.scan = scan;
                 band.transform_size = size;
 
@@ -695,6 +891,7 @@ impl Ivi {
             b2.inter_scale = b1.inter_scale;
             b2.scan = b1.scan;
             b2.transform = b1.transform;
+            b2.is_2d = b1.is_2d;
             b2.transform_size = b1.transform_size;
         }
 
@@ -767,6 +964,146 @@ impl Ivi {
         Ok(())
     }
 
+    /// Decode an Indeo 4 picture header (indeo4.c decode_pic_hdr).
+    fn decode_pic_hdr4(&mut self, gb: &mut BitReader) -> Result<(), Error> {
+        if gb.bits(18) != 0x3fff8 {
+            return Err(bad("invalid picture start code"));
+        }
+        self.prev_frame_type = self.frame_type;
+        self.frame_type = gb.bits(3);
+        if self.frame_type == 7 {
+            return Err(bad("invalid frame type"));
+        }
+        gb.skip(1); // transparency: not decoded
+        if gb.bit() {
+            return Err(bad("sync bit is set"));
+        }
+        if gb.bit() {
+            gb.skip(24); // data size
+        }
+        if self.frame_type >= IVI4_NULL_FIRST {
+            return Ok(());
+        }
+        // lock word of password-protected clips: they decode anyway
+        if gb.bit() {
+            gb.bits_long(32);
+        }
+
+        let mut conf = PicConfig::default();
+        let pic_size_indx = gb.bits(3);
+        if pic_size_indx == IVI4_PIC_SIZE_ESC {
+            conf.pic_height = gb.bits(16) as i32;
+            conf.pic_width = gb.bits(16) as i32;
+        } else {
+            let i = pic_size_indx as usize * 2;
+            conf.pic_height = IVI4_COMMON_PIC_SIZES[i + 1] as i32;
+            conf.pic_width = IVI4_COMMON_PIC_SIZES[i] as i32;
+        }
+
+        // tiles: a size factor each way, 15 = the whole picture
+        let scale = |def: i32, f: u32| if f == 15 { def } else { ((f + 1) << 5) as i32 };
+        if gb.bit() {
+            conf.tile_height = scale(conf.pic_height, gb.bits(4));
+            conf.tile_width = scale(conf.pic_width, gb.bits(4));
+        } else {
+            conf.tile_height = conf.pic_height;
+            conf.tile_width = conf.pic_width;
+        }
+
+        if gb.bits(2) != 0 {
+            return Err(Error::Unsupported("chroma subsampling other than YVU9"));
+        }
+        conf.chroma_height = (conf.pic_height + 3) >> 2;
+        conf.chroma_width = (conf.pic_width + 3) >> 2;
+
+        // plane subdivision: 1 band (code 3) or 4 bands (2, 3, 3, 3, 3)
+        let subdivision = |gb: &mut BitReader| match gb.bits(2) {
+            3 => 1,
+            2 if (0..4).all(|_| gb.bits(2) == 3) => 4,
+            _ => 0,
+        };
+        conf.luma_bands = subdivision(gb);
+        if conf.luma_bands != 0 {
+            conf.chroma_bands = subdivision(gb);
+        }
+        if !size_ok(conf.pic_width, conf.pic_height) {
+            return Err(bad("invalid picture size"));
+        }
+        let is_scalable = conf.luma_bands != 1 || conf.chroma_bands != 1;
+        if is_scalable && (conf.luma_bands != 4 || conf.chroma_bands != 1) {
+            return Err(Error::Unsupported("scalability with this band layout"));
+        }
+        self.is_scalable = is_scalable;
+
+        // a new picture layout: new buffers, default block sizes
+        if conf != self.pic_conf {
+            if let Err(e) = self.init_planes(&conf) {
+                self.pic_conf.luma_bands = 0;
+                return Err(e);
+            }
+            self.pic_conf = conf;
+            for (p, plane) in self.planes.iter_mut().enumerate() {
+                for band in &mut plane.bands {
+                    band.mb_size = if p == 0 {
+                        if is_scalable { 8 } else { 16 }
+                    } else {
+                        4
+                    };
+                    band.blk_size = if p == 0 { 8 } else { 4 };
+                }
+            }
+            self.init_tiles(conf.tile_width, conf.tile_height)?;
+        }
+
+        if gb.bit() {
+            gb.skip(20); // frame number
+        }
+        if gb.bit() {
+            gb.skip(8); // decoding time estimate
+        }
+
+        let coded = gb.bit();
+        self.mb_vlc.decode(gb, coded)?;
+        let coded = gb.bit();
+        self.blk_vlc.decode(gb, coded)?;
+
+        if gb.bit() {
+            gb.skip(3); // the picture's rvmap: the bands choose their own
+        }
+        gb.skip(1); // in_imf
+        self.in_q = gb.bit();
+        gb.skip(5); // the picture's quant: the bands have their own
+        if gb.bit() {
+            gb.skip(3); // unknown
+        }
+        if gb.bit() {
+            gb.skip(16); // checksum
+        }
+        // picture header extension
+        while gb.bit() {
+            if gb.left() < 10 {
+                return Err(bad("picture header extension cut off"));
+            }
+            gb.skip(8);
+        }
+        gb.skip(1); // "bad blocks"
+        gb.align();
+        Ok(())
+    }
+
+    /// Indeo 4's choice of buffers (indeo4.c switch_buffers).
+    fn switch_buffers4(&mut self) {
+        let is_ref = |t: u32| matches!(t, IVI4_INTRA | IVI4_INTRA1 | IVI4_INTER);
+        if is_ref(self.prev_frame_type) {
+            if is_ref(self.frame_type) {
+                std::mem::swap(&mut self.dst_buf, &mut self.ref_buf);
+            } else {
+                std::mem::swap(&mut self.ref_buf, &mut self.b_ref_buf);
+                std::mem::swap(&mut self.dst_buf, &mut self.ref_buf);
+            }
+        }
+    }
+
     /// Pick the buffers to decode into and to predict from (indeo5.c switch_buffers).
     fn switch_buffers(&mut self) {
         match self.prev_frame_type {
@@ -800,12 +1137,26 @@ impl Ivi {
         }
     }
 
-    /// Decode one frame (ff_ivi_decode_frame). Ok(true): a new picture is ready.
-    pub fn decode_frame(&mut self, data: &[u8]) -> Result<bool, Error> {
+    fn is_null_frame(&self) -> bool {
+        match self.version {
+            Version::Indeo4 => self.frame_type >= IVI4_NULL_FIRST,
+            Version::Indeo5 => self.frame_type == FRAMETYPE_NULL,
+        }
+    }
+
+    /// Decode one frame (ff_ivi_decode_frame).
+    pub fn decode_frame(&mut self, data: &[u8]) -> Result<Decoded, Error> {
         let mut gb = BitReader::new(data);
-        self.decode_pic_hdr(&mut gb)?;
+        match self.version {
+            Version::Indeo4 => self.decode_pic_hdr4(&mut gb)?,
+            Version::Indeo5 => self.decode_pic_hdr(&mut gb)?,
+        }
         if self.gop_invalid {
             return Err(bad("no valid key frame yet"));
+        }
+        let indeo4 = self.version == Version::Indeo4;
+        if indeo4 && self.frame_type == IVI4_NULL_LAST {
+            return Ok(Decoded::ShowHeld);
         }
         if self.gop_flags & IS_PROTECTED != 0 {
             return Err(Error::Unsupported("password-protected clip"));
@@ -814,15 +1165,32 @@ impl Ivi {
             return Err(bad("colour planes not set up"));
         }
 
-        self.switch_buffers();
+        if indeo4 {
+            self.switch_buffers4();
+        } else {
+            self.switch_buffers();
+        }
 
-        if self.frame_type != FRAMETYPE_NULL {
-            let (dst, refb) = (self.dst_buf, self.ref_buf);
+        if !self.is_null_frame() {
+            let dst = self.dst_buf;
+            // B-frames predict from both references, the older one first
+            let (refb, b_ref) = if indeo4 && self.frame_type == IVI4_BIDIR {
+                (self.b_ref_buf, Some(self.ref_buf))
+            } else {
+                (self.ref_buf, None)
+            };
             self.buf_invalid[dst] = true;
             let info = FrameInfo {
+                version: self.version,
                 frame_type: self.frame_type,
                 frame_flags: self.frame_flags,
                 mb_vlc: self.mb_vlc.vlc()?,
+                blk_vlc: if indeo4 {
+                    Some(self.blk_vlc.vlc()?)
+                } else {
+                    None
+                },
+                in_q: self.in_q,
                 luma_mb_size: self.planes[0].bands[0].mb_size,
             };
             let three_bufs = self.pic_conf.luma_bands > 1;
@@ -841,8 +1209,8 @@ impl Ivi {
                         &mut band,
                         ref_tiles,
                         &mut self.rvmap_tabs,
-                        dst,
-                        refb,
+                        [dst, refb],
+                        b_ref,
                         three_bufs,
                     );
                     self.planes[p].bands[b] = band;
@@ -861,7 +1229,28 @@ impl Ivi {
         if self.buf_invalid[self.dst_buf] {
             return Err(bad("frame buffer is not valid"));
         }
-        Ok(self.frame_type != FRAMETYPE_NULL)
+        if self.is_null_frame() {
+            return Ok(Decoded::Nothing);
+        }
+
+        // B-frame mode: the next inter frame comes along with the key frame, after the
+        // encoder's version string, at a 64-bit boundary
+        if indeo4 && self.frame_type == IVI4_INTRA {
+            loop {
+                if gb.left() < 8 {
+                    return Ok(Decoded::Picture);
+                }
+                if gb.bits(8) == 0 {
+                    break;
+                }
+            }
+            let left = gb.pos() & 0x18;
+            gb.skip(64 - left);
+            if gb.left() > 18 && gb.peek(21) == 0xbfff8 {
+                return Ok(Decoded::PictureThen(gb.pos() >> 3));
+            }
+        }
+        Ok(Decoded::Picture)
     }
 
     /// Write the picture as 8-bit planes: Y (`width` x `height`), U and V (quarter size each
@@ -873,7 +1262,11 @@ impl Ivi {
                 let bands: [&[i16]; 4] = std::array::from_fn(|b| &luma.bands[b].bufs[cur][..]);
                 if bands.iter().all(|b| !b.is_empty()) {
                     let pitch = luma.bands[0].pitch as usize;
-                    dsp::recompose53(
+                    let recompose = match self.version {
+                        Version::Indeo4 => dsp::recompose_haar,
+                        Version::Indeo5 => dsp::recompose53,
+                    };
+                    recompose(
                         bands,
                         pitch,
                         luma.width as usize,
@@ -941,9 +1334,12 @@ fn undo_corrections(rv: &mut RvMap, corr: &[u8]) {
 struct Bufs<'a> {
     buf: &'a mut [i16],
     reference: &'a [i16],
+    /// The second reference of B-frames.
+    b_reference: Option<&'a [i16]>,
 }
 
-/// Decode one band (ivi.c decode_band).
+/// Decode one band (ivi.c decode_band) into buffer `dst` from reference `refb` (and `b_ref`
+/// for B-frames).
 #[allow(clippy::too_many_arguments)]
 fn decode_band(
     gb: &mut BitReader,
@@ -951,23 +1347,30 @@ fn decode_band(
     band: &mut Band,
     ref_tiles: Option<&[Tile]>,
     rvmap_tabs: &mut [RvMap; 9],
-    dst: usize,
-    refb: usize,
+    [dst, refb]: [usize; 2],
+    b_ref: Option<usize>,
     three_bufs: bool,
 ) -> Result<(), Error> {
     // buffer 2 is only used by scalable streams
-    if (!three_bufs && (dst == 2 || refb == 2)) || dst == refb {
+    let used = [Some(dst), Some(refb), b_ref];
+    if (!three_bufs && used.contains(&Some(2)))
+        || dst == refb
+        || b_ref.is_some_and(|b| b == dst || b == refb)
+    {
         return Err(bad("band buffer points to no data"));
     }
     let size = band.buf_size() as usize;
-    for i in [dst, refb] {
+    for i in used.into_iter().flatten() {
         if band.bufs[i].is_empty() {
             band.bufs[i] = vec![0; size];
         }
     }
     band.cur = Some(dst);
 
-    band.decode_header(gb, info.frame_flags)?;
+    match info.version {
+        Version::Indeo4 => band.decode_header4(gb, info.frame_type)?,
+        Version::Indeo5 => band.decode_header(gb, info.frame_flags)?,
+    }
     if band.is_empty {
         return Err(bad("empty band"));
     }
@@ -980,16 +1383,21 @@ fn decode_band(
     // take buffers and tiles out of the band so the band itself can be read alongside
     let mut buf = std::mem::take(&mut band.bufs[dst]);
     let reference = std::mem::take(&mut band.bufs[refb]);
+    let b_reference = b_ref.map(|b| std::mem::take(&mut band.bufs[b]));
     let mut tiles = std::mem::take(&mut band.tiles);
     let mut bufs = Bufs {
         buf: &mut buf,
         reference: &reference,
+        b_reference: b_reference.as_deref(),
     };
 
     let result = decode_tiles(gb, info, band, &mut tiles, ref_tiles, rvmap, &mut bufs);
 
     band.bufs[dst] = buf;
     band.bufs[refb] = reference;
+    if let (Some(b), Some(v)) = (b_ref, b_reference) {
+        band.bufs[b] = v;
+    }
     band.tiles = tiles;
 
     // FFmpeg leaves the table patched on some errors; we always restore it
@@ -1008,7 +1416,10 @@ fn decode_tiles(
     rvmap: &RvMap,
     bufs: &mut Bufs,
 ) -> Result<(), Error> {
-    let blk_vlc = band.blk_vlc.vlc()?;
+    let blk_vlc = match info.blk_vlc {
+        Some(v) if band.pic_blk_vlc => v,
+        _ => band.blk_vlc.vlc()?,
+    };
     let mut pos = gb.pos() as i64;
     for (t, tile) in tiles.iter_mut().enumerate() {
         if tile.mb_size != band.mb_size || info.luma_mb_size < band.mb_size {
@@ -1027,8 +1438,11 @@ fn decode_tiles(
             if data_size == 0 {
                 return Err(bad("tile data size is zero"));
             }
-            decode_mb_info(gb, info, band, tile, ref_mbs)?;
-            decode_blocks(gb, band, tile, blk_vlc, rvmap, bufs)?;
+            match info.version {
+                Version::Indeo4 => decode_mb_info4(gb, info, band, tile, ref_mbs)?,
+                Version::Indeo5 => decode_mb_info(gb, info, band, tile, ref_mbs)?,
+            }
+            decode_blocks(gb, info.version, band, tile, blk_vlc, rvmap, bufs)?;
             if (gb.pos() as i64 - pos) >> 3 != data_size as i64 {
                 return Err(bad("tile data size mismatch"));
             }
@@ -1177,10 +1591,149 @@ fn decode_mb_info(
     Ok(())
 }
 
+/// Decode type, coded block pattern, quant delta and motion vectors of all macroblocks of a
+/// tile (indeo4.c decode_mb_info).
+fn decode_mb_info4(
+    gb: &mut BitReader,
+    info: &FrameInfo,
+    band: &Band,
+    tile: &mut Tile,
+    ref_mbs: Option<&[MbInfo]>,
+) -> Result<(), Error> {
+    let pitch = band.pitch;
+    let mb_size = band.mb_size;
+    let mut offs = tile.ypos * pitch + tile.xpos;
+    let blks_per_mb = if band.mb_size != band.blk_size { 4 } else { 1 };
+    let mb_type_bits = if info.frame_type == IVI4_BIDIR { 2 } else { 1 };
+    let mv_scale = (info.luma_mb_size >> 3) - (mb_size >> 3);
+    let inherit = |r: &MbInfo| -> (i8, i8) {
+        if mv_scale != 0 {
+            (
+                scale_mv(r.mv_x as i32, mv_scale) as i8,
+                scale_mv(r.mv_y as i32, mv_scale) as i8,
+            )
+        } else {
+            (r.mv_x, r.mv_y)
+        }
+    };
+    let first_band_q = band.plane == 0 && band.band_num == 0 && info.in_q;
+    let intra = matches!(info.frame_type, IVI4_INTRA | IVI4_INTRA1);
+    if tile.mbs.len() != mbs_per_tile(tile.width, tile.height, mb_size) {
+        return Err(bad("tile size does not match"));
+    }
+    let (mut mv_x, mut mv_y) = (0i32, 0i32);
+    let mut n = 0usize;
+
+    let mut y = tile.ypos;
+    while y < tile.ypos + tile.height {
+        let mut mb_offset = offs;
+        let mut x = tile.xpos;
+        while x < tile.xpos + tile.width {
+            let ref_mb = ref_mbs.and_then(|r| r.get(n)).copied();
+            let mut mb = MbInfo {
+                xpos: x,
+                ypos: y,
+                buf_offs: mb_offset,
+                ..MbInfo::default()
+            };
+            if gb.left() < 1 {
+                return Err(bad("macroblock info cut off"));
+            }
+
+            if gb.bit() {
+                // empty macroblock: inter, no blocks coded
+                if info.frame_type == IVI4_INTRA {
+                    return Err(bad("empty macroblock in an intra frame"));
+                }
+                mb.mb_type = 1;
+                if first_band_q {
+                    mb.q_delta = q_delta_from(gb.vlc(info.mb_vlc));
+                }
+                if band.inherit_mv
+                    && let Some(r) = ref_mb
+                {
+                    (mb.mv_x, mb.mv_y) = inherit(&r);
+                }
+            } else {
+                mb.mb_type = if band.inherit_mv {
+                    ref_mb.ok_or(bad("no reference macroblock"))?.mb_type
+                } else if intra {
+                    0
+                } else {
+                    gb.bits(mb_type_bits) as u8
+                };
+                mb.cbp = gb.bits(blks_per_mb) as u8;
+
+                if band.inherit_qdelta {
+                    if let Some(r) = ref_mb {
+                        mb.q_delta = r.q_delta;
+                    }
+                } else if mb.cbp != 0 || first_band_q {
+                    mb.q_delta = q_delta_from(gb.vlc(info.mb_vlc));
+                }
+
+                if mb.mb_type != 0 {
+                    if band.inherit_mv {
+                        if let Some(r) = ref_mb {
+                            (mb.mv_x, mb.mv_y) = inherit(&r);
+                        }
+                    } else {
+                        // motion vector deltas: y first
+                        mv_y = mv_y.wrapping_add(to_signed(gb.vlc(info.mb_vlc)));
+                        mv_x = mv_x.wrapping_add(to_signed(gb.vlc(info.mb_vlc)));
+                        mb.mv_x = mv_x as i8;
+                        mb.mv_y = mv_y as i8;
+                        if mb.mb_type == 3 {
+                            mv_y = mv_y.wrapping_add(to_signed(gb.vlc(info.mb_vlc)));
+                            mv_x = mv_x.wrapping_add(to_signed(gb.vlc(info.mb_vlc)));
+                            mb.b_mv_x = mv_x.wrapping_neg() as i8;
+                            mb.b_mv_y = mv_y.wrapping_neg() as i8;
+                        }
+                    }
+                    if mb.mb_type == 2 {
+                        // backward only: the vector belongs to the second reference
+                        mb.b_mv_x = mb.mv_x.wrapping_neg();
+                        mb.b_mv_y = mb.mv_y.wrapping_neg();
+                        mb.mv_x = 0;
+                        mb.mv_y = 0;
+                    }
+                }
+            }
+
+            if mb.mb_type != 0 {
+                // the reference block must lie inside the buffer
+                let s = band.is_halfpel as i64;
+                let (mvx, mvy) = (mb.mv_x as i64, mb.mv_y as i64);
+                let (x, y, pitch, m) = (x as i64, y as i64, pitch as i64, mb_size as i64);
+                let first = x + (mvx >> s) + (y + (mvy >> s)) * pitch;
+                let last = x + ((mvx + s) >> s) + m - 1 + (y + m - 1 + ((mvy + s) >> s)) * pitch;
+                if first < 0 || last > band.buf_size() - 1 {
+                    return Err(bad("motion vector outside the reference"));
+                }
+            }
+
+            tile.mbs[n] = mb;
+            n += 1;
+            mb_offset += mb_size;
+            x += mb_size;
+        }
+        offs += mb_size * pitch;
+        y += mb_size;
+    }
+
+    gb.align();
+    Ok(())
+}
+
 /// Whether a macroblock's motion vector points inside the reference buffer.
 fn mv_in_bounds(band: &Band, mb: &MbInfo) -> bool {
+    vector_in_bounds(band, mb, mb.mv_x, mb.mv_y)
+}
+
+/// The same for any vector of the macroblock.
+fn vector_in_bounds(band: &Band, mb: &MbInfo, mv_x: i8, mv_y: i8) -> bool {
     let h = band.is_halfpel as i32;
-    let (mv_x, mv_y) = (mb.mv_x as i32, mb.mv_y as i32);
+    let (mv_x, mv_y) = (mv_x as i32, mv_y as i32);
     let (dmv_x, dmv_y) = (mv_x >> h, mv_y >> h);
     let (cx, cy) = (mv_x & h, mv_y & h);
     !(mb.xpos + dmv_x < 0
@@ -1189,8 +1742,8 @@ fn mv_in_bounds(band: &Band, mb: &MbInfo) -> bool {
         || mb.ypos + dmv_y + band.mb_size + cy > band.aheight)
 }
 
-/// Motion compensation of one block (ivi.c ivi_mc, single reference only: Indeo 5 has no
-/// B-frames). `add`: add the prediction to the decoded difference in the buffer.
+/// Motion compensation of one block (single reference). `add`: add the prediction to the
+/// decoded difference in the buffer.
 fn block_mc(
     band: &Band,
     bufs: &mut Bufs,
@@ -1200,29 +1753,75 @@ fn block_mc(
     mc_type: u32,
     add: bool,
 ) -> Result<(), Error> {
+    block_mc2(band, bufs, offs, Some((mv_x, mv_y, mc_type)), None, add)
+}
+
+/// The references a block is predicted from: (vector x, y, half-pixel type) into the
+/// reference and into the second reference of B-frames.
+type MotionRefs = (Option<(i32, i32, u32)>, Option<(i32, i32, u32)>);
+
+/// Motion compensation of one block (ivi.c ivi_mc): from the reference (`first`: vector and
+/// half-pixel type), the second reference of B-frames (`second`), or the mean of both.
+fn block_mc2(
+    band: &Band,
+    bufs: &mut Bufs,
+    offs: i64,
+    first: Option<(i32, i32, u32)>,
+    second: Option<(i32, i32, u32)>,
+    add: bool,
+) -> Result<(), Error> {
     let pitch = band.pitch as i64;
     let blk = band.blk_size as i64;
-    let ref_offs = offs + mv_y as i64 * pitch + mv_x as i64;
     let buf_size = band.buf_size();
     let min_size = pitch * (blk - 1) + blk;
-    let ref_size = (mc_type > 1) as i64 * pitch + (mc_type & 1) as i64;
-    if offs < 0
-        || ref_offs < 0
-        || buf_size - min_size < offs
-        || buf_size - min_size - ref_size < ref_offs
-        || bufs.buf.len() as i64 != buf_size
-        || bufs.reference.len() as i64 != buf_size
-    {
+    // where a vector points, if the block it names lies inside the buffer
+    let at = |(mv_x, mv_y, t): (i32, i32, u32)| -> Option<usize> {
+        let ref_offs = offs + mv_y as i64 * pitch + mv_x as i64;
+        let ref_size = (t > 1) as i64 * pitch + (t & 1) as i64;
+        (ref_offs >= 0 && buf_size - min_size - ref_size >= ref_offs).then_some(ref_offs as usize)
+    };
+    if offs < 0 || buf_size - min_size < offs || bufs.buf.len() as i64 != buf_size {
         return Err(bad("motion compensation outside the buffer"));
     }
-    dsp::mc(
-        &mut bufs.buf[offs as usize..],
-        &bufs.reference[ref_offs as usize..],
-        pitch as usize,
-        blk as usize,
-        mc_type,
-        add,
-    );
+    let outside = || bad("motion compensation outside the buffer");
+    let reference = |r: &[i16]| -> Result<(), Error> {
+        if r.len() as i64 != buf_size {
+            return Err(bad("reference buffer missing"));
+        }
+        Ok(())
+    };
+    let dst = &mut bufs.buf[offs as usize..];
+    let (p, b) = (pitch as usize, blk as usize);
+    match (first, second) {
+        (Some(v), None) => {
+            reference(bufs.reference)?;
+            let r = at(v).ok_or_else(outside)?;
+            dsp::mc(dst, &bufs.reference[r..], p, b, v.2, add);
+        }
+        (f, Some(v2)) => {
+            let second_ref = bufs.b_reference.ok_or(bad("no second reference"))?;
+            reference(second_ref)?;
+            let r2 = at(v2).ok_or_else(outside)?;
+            match f {
+                None => dsp::mc(dst, &second_ref[r2..], p, b, v2.2, add),
+                Some(v) => {
+                    reference(bufs.reference)?;
+                    let r = at(v).ok_or_else(outside)?;
+                    dsp::mc_avg(
+                        dst,
+                        &bufs.reference[r..],
+                        &second_ref[r2..],
+                        p,
+                        b,
+                        v.2,
+                        v2.2,
+                        add,
+                    );
+                }
+            }
+        }
+        (None, None) => {}
+    }
     Ok(())
 }
 
@@ -1230,6 +1829,7 @@ fn block_mc(
 /// transform, motion compensation (ivi.c ivi_decode_blocks).
 fn decode_blocks(
     gb: &mut BitReader,
+    version: Version,
     band: &Band,
     tile: &Tile,
     blk_vlc: &Vlc,
@@ -1241,16 +1841,17 @@ fn decode_blocks(
     let num_blocks = if band.mb_size != band.blk_size { 4 } else { 1 };
     // DC prediction for intra blocks runs through the whole tile
     let mut prev_dc: i32 = 0;
-    // like FFmpeg, these keep their values from the macroblock before
-    let mut mc_type: u32 = 0;
-    let (mut mv_x, mut mv_y) = (0i32, 0i32);
+    let max_quant = match version {
+        Version::Indeo4 => 31,
+        Version::Indeo5 => 23,
+    };
 
     for mb in &tile.mbs {
         let is_intra = mb.mb_type == 0;
         let mut cbp = mb.cbp;
         let mut buf_offs = mb.buf_offs as i64;
 
-        let mut quant = (band.glob_quant + mb.q_delta as i32).clamp(0, 23) as usize;
+        let mut quant = (band.glob_quant + mb.q_delta as i32).clamp(0, max_quant) as usize;
         let scale_tab = if is_intra {
             band.intra_scale
         } else {
@@ -1260,17 +1861,31 @@ fn decode_blocks(
             quant = scale_tab[quant] as usize;
         }
 
+        // which references the blocks take: forward, backward (B-frames), both
+        let mut mc: MotionRefs = (None, None);
         if !is_intra {
-            mv_x = mb.mv_x as i32;
-            mv_y = mb.mv_y as i32;
+            let (mut mv_x, mut mv_y) = (mb.mv_x as i32, mb.mv_y as i32);
+            let (mut mv_x2, mut mv_y2) = (mb.b_mv_x as i32, mb.b_mv_y as i32);
+            let (mut mc_type, mut mc_type2) = (0, 0);
             if band.is_halfpel {
                 mc_type = (((mv_y & 1) << 1) | (mv_x & 1)) as u32;
+                mc_type2 = (((mv_y2 & 1) << 1) | (mv_x2 & 1)) as u32;
                 mv_x >>= 1;
                 mv_y >>= 1;
+                mv_x2 >>= 1;
+                mv_y2 >>= 1;
             }
             if !mv_in_bounds(band, mb) {
                 return Err(bad("motion vector out of bounds"));
             }
+            let backward = mb.mb_type == 2 || mb.mb_type == 3;
+            if backward && !vector_in_bounds(band, mb, mb.b_mv_x, mb.b_mv_y) {
+                return Err(bad("motion vector out of bounds"));
+            }
+            mc = (
+                (mb.mb_type != 2).then_some((mv_x, mv_y, mc_type)),
+                backward.then_some((mv_x2, mv_y2, mc_type2)),
+            );
         }
 
         for blk in 0..num_blocks {
@@ -1289,11 +1904,9 @@ fn decode_blocks(
                     blk_vlc,
                     rvmap,
                     bufs,
-                    mv_x,
-                    mv_y,
+                    mc,
                     &mut prev_dc,
                     is_intra,
-                    mc_type,
                     quant as u32,
                     buf_offs,
                 )?;
@@ -1312,7 +1925,7 @@ fn decode_blocks(
                         blk_size as usize,
                     );
                 } else {
-                    block_mc(band, bufs, buf_offs, mv_x, mv_y, mc_type, false)?;
+                    block_mc2(band, bufs, buf_offs, mc.0, mc.1, false)?;
                 }
             }
             cbp >>= 1;
@@ -1331,11 +1944,9 @@ fn decode_coded_block(
     blk_vlc: &Vlc,
     rvmap: &RvMap,
     bufs: &mut Bufs,
-    mv_x: i32,
-    mv_y: i32,
+    mc: MotionRefs,
     prev_dc: &mut i32,
     is_intra: bool,
-    mc_type: u32,
     quant: u32,
     offs: i64,
 ) -> Result<(), Error> {
@@ -1409,7 +2020,7 @@ fn decode_coded_block(
     }
 
     // intra blocks of 2D transforms send the DC as difference to the block before
-    if is_intra && band.transform.is_2d() {
+    if is_intra && band.is_2d {
         *prev_dc = prev_dc.wrapping_add(trvec[0]);
         trvec[0] = *prev_dc;
         col_flags[0] |= (*prev_dc != 0) as u8;
@@ -1427,7 +2038,7 @@ fn decode_coded_block(
     );
 
     if !is_intra {
-        block_mc(band, bufs, offs, mv_x, mv_y, mc_type, true)?;
+        block_mc2(band, bufs, offs, mc.0, mc.1, true)?;
     }
     Ok(())
 }
@@ -1568,7 +2179,7 @@ mod tests {
     #[test]
     fn garbage_never_panics() {
         // a pseudo-random byte soup, also with a valid start code and intra frame type
-        let mut ivi = Ivi::new(320, 240);
+        let mut ivi = Ivi::new(Version::Indeo5, 320, 240);
         let mut seed = 0x1234_5678u32;
         for len in [0usize, 1, 2, 5, 17, 100, 1000, 5000] {
             for round in 0..20 {

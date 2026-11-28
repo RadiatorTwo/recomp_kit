@@ -980,7 +980,9 @@ fn s_release_dc(c: &mut Cpu) -> u32 {
 /// The pixels of the surface behind a device context from GetDC: (address, width, height,
 /// pitch, bits per pixel), 16-bit pixels being 555.
 pub fn surface_of_dc(dc: u32) -> Option<(u32, u32, u32, u32, u32)> {
-    dd().surfaces.get(&dc).map(|s| (s.pixels, s.w, s.h, s.pitch, s.bpp))
+    dd().surfaces
+        .get(&dc)
+        .map(|s| (s.pixels, s.w, s.h, s.pitch, s.bpp))
 }
 
 fn s_get_dd_interface(c: &mut Cpu) -> u32 {

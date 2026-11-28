@@ -66,6 +66,10 @@ fn time_kill_event(c: &mut Cpu) -> u32 {
     }
 }
 
+fn ret1(_: &mut Cpu) -> u32 {
+    1
+}
+
 fn ret0(_: &mut Cpu) -> u32 {
     0
 }
@@ -76,17 +80,24 @@ fn mci_get_error_string(c: &mut Cpu) -> u32 {
     1
 }
 
-/// AVIStreamOpenFromFileA and AVIFileOpenA: no AVI videos yet (Indeo needs a decoder):
-/// AVIERR_FILEOPEN, the game goes on without the video.
-fn avi_open(c: &mut Cpu) -> u32 {
-    super::log!(
-        "AVI {}: not played (no decoder yet)",
-        super::cstr(arg(c, 1))
-    );
-    if arg(c, 0) != 0 {
-        mem().wr32(arg(c, 0), 0);
+/// joyGetDevCapsA, joyGetPosEx: no joystick (JOYERR_UNPLUGGED); the game reads its gamepads
+/// through DirectInput.
+fn joy_unplugged(_: &mut Cpu) -> u32 {
+    167
+}
+
+/// mixerGetID(object, &id, flags): mixer 0.
+fn mixer_get_id(c: &mut Cpu) -> u32 {
+    if arg(c, 1) != 0 {
+        mem().wr32(arg(c, 1), 0);
     }
-    0x8004_4067
+    0
+}
+
+/// DrawDibOpen: a handle; DrawDibDraw draws nothing (games that play AVIs through the
+/// window: none so far; POD draws the frames itself when Indeo is installed).
+fn draw_dib_open(_: &mut Cpu) -> u32 {
+    0x5d1b_0001
 }
 
 /// The host file a guest path names, if it exists.
@@ -216,7 +227,14 @@ fn direct_play_lobby_create(c: &mut Cpu) -> u32 {
 }
 
 pub const IMPORTS: &[Import] = &[
-    ("AVIFileOpenA", 4, avi_open),
+    ("DrawDibOpen", 0, draw_dib_open),
+    ("DrawDibClose", 1, ret1),
+    ("DrawDibDraw", 13, ret1),
+    // MCIWndCreateA(parent, instance, style, file): no MCI window (null)
+    ("MCIWndCreateA", -1, ret0),
+    ("joyGetDevCapsA", 3, joy_unplugged),
+    ("joyGetPosEx", 2, joy_unplugged),
+    ("mixerGetID", 3, mixer_get_id),
     ("mciSendCommandA", 4, super::cdaudio::mci_send_command),
     ("mciGetErrorStringA", 3, mci_get_error_string),
     ("auxGetNumDevs", 0, super::cdaudio::aux_get_num_devs),
@@ -264,8 +282,20 @@ pub const IMPORTS: &[Import] = &[
     ("mixerClose", 1, super::cdaudio::mixer_close),
     ("mixerGetDevCapsA", 3, super::cdaudio::mixer_get_dev_caps),
     ("mixerGetLineInfoA", 3, super::cdaudio::mixer_get_line_info),
-    ("mixerGetLineControlsA", 3, super::cdaudio::mixer_get_line_controls),
-    ("mixerGetControlDetailsA", 3, super::cdaudio::mixer_get_control_details),
-    ("mixerSetControlDetails", 3, super::cdaudio::mixer_set_control_details),
+    (
+        "mixerGetLineControlsA",
+        3,
+        super::cdaudio::mixer_get_line_controls,
+    ),
+    (
+        "mixerGetControlDetailsA",
+        3,
+        super::cdaudio::mixer_get_control_details,
+    ),
+    (
+        "mixerSetControlDetails",
+        3,
+        super::cdaudio::mixer_set_control_details,
+    ),
     ("DirectPlayLobbyCreateA", 5, direct_play_lobby_create),
 ];

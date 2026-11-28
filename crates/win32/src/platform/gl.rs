@@ -659,8 +659,12 @@ pub struct Shared {
 #[cfg(not(windows))]
 fn without_surface(c: NotCurrentContext) -> PossiblyCurrentContext {
     let r = match c {
-        NotCurrentContext::Egl(c) => c.make_current_surfaceless().map(PossiblyCurrentContext::Egl),
-        NotCurrentContext::Glx(c) => c.make_current_surfaceless().map(PossiblyCurrentContext::Glx),
+        NotCurrentContext::Egl(c) => c
+            .make_current_surfaceless()
+            .map(PossiblyCurrentContext::Egl),
+        NotCurrentContext::Glx(c) => c
+            .make_current_surfaceless()
+            .map(PossiblyCurrentContext::Glx),
         #[allow(unreachable_patterns)]
         _ => panic!("no EGL or GLX context"),
     };

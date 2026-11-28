@@ -142,6 +142,24 @@ pub fn post(hwnd: u32, msg: u32, wp: u32, lp: u32) {
     st().queue.push_back(Msg { hwnd, msg, wp, lp });
 }
 
+/// Messages posted to a thread (PostThreadMessageA, waveOut's CALLBACK_THREAD): only that
+/// thread takes them.
+static THREAD_MSGS: Mutex<Vec<(u32, Msg)>> = Mutex::new(Vec::new());
+
+/// The thread that made the first window: only it takes the windows' messages (POD's sound
+/// thread waits in GetMessageA for waveOut's messages and must not take the game's input).
+static WINDOW_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn post_to_thread(tid: u32, msg: u32, wp: u32, lp: u32) {
+    let m = Msg {
+        hwnd: 0,
+        msg,
+        wp,
+        lp,
+    };
+    THREAD_MSGS.lock().unwrap().push((tid, m));
+}
+
 /// When input was last fetched (ms since start).
 static LAST_POLL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -354,8 +372,19 @@ pub fn dispatch(c: &mut Cpu, m: &Msg) -> u32 {
 }
 
 fn take_msg(min: u32, max: u32, remove: bool) -> Option<Msg> {
-    let mut s = st();
     let wanted = |msg| min == 0 && max == 0 || (min..=max).contains(&msg);
+    let me = super::kernel32::thread_id();
+    {
+        let mut t = THREAD_MSGS.lock().unwrap();
+        if let Some(k) = t.iter().position(|(tid, m)| *tid == me && wanted(m.msg)) {
+            return Some(if remove { t.remove(k).1 } else { t[k].1 });
+        }
+    }
+    let window_thread = WINDOW_THREAD.load(std::sync::atomic::Ordering::Relaxed);
+    if window_thread != 0 && window_thread != me {
+        return None;
+    }
+    let mut s = st();
     let Some(k) = s.queue.iter().position(|m| wanted(m.msg)) else {
         // WM_PAINT is not queued: it comes when nothing else is waiting
         let h = s
@@ -545,6 +574,12 @@ const HCBT_CREATEWND: u32 = 3;
 const WM_NCCREATE: u32 = 0x81;
 
 fn create_window_ex(c: &mut Cpu) -> u32 {
+    let _ = WINDOW_THREAD.compare_exchange(
+        0,
+        super::kernel32::thread_id(),
+        std::sync::atomic::Ordering::Relaxed,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let a: Vec<u32> = (0..12).map(|k| arg(c, k)).collect();
     let class = if a[1] > 0xffff {
         cstr(a[1])
@@ -956,8 +991,8 @@ const KEYS: &[(u8, u8, bool, &str)] = &[
 
 /// Scan codes of the letters A..Z.
 const LETTER_SCAN: [u8; 26] = [
-    0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18,
-    0x19, 0x10, 0x13, 0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d, 0x15, 0x2c,
+    0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19,
+    0x10, 0x13, 0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d, 0x15, 0x2c,
 ];
 
 /// Scan code of a virtual key (0 if none).
@@ -1410,6 +1445,80 @@ fn char_next(c: &mut Cpu) -> u32 {
 }
 
 /// CharUpperA: a string in place, or one character in the low word.
+/// CharUpperBuffA(text, n): n bytes in place.
+fn char_upper_buff(c: &mut Cpu) -> u32 {
+    let (p, n) = (arg(c, 0), arg(c, 1));
+    let m = mem();
+    for a in p..p + n {
+        m.wr8(a, m.rd8(a).to_ascii_uppercase());
+    }
+    n
+}
+
+/// MsgWaitForMultipleObjects(n, handles, all, ms, wake mask): n when a message is waiting,
+/// else as WaitForMultipleObjects, looking at the queue every 5 ms.
+fn msg_wait_for_multiple_objects(c: &mut Cpu) -> u32 {
+    let (n, p, all, ms) = (arg(c, 0), arg(c, 1), arg(c, 2) != 0, arg(c, 3));
+    let hs: Vec<u32> = (0..n).map(|k| mem().rd32(p + 4 * k)).collect();
+    let start = std::time::Instant::now();
+    loop {
+        poll(Duration::ZERO);
+        if !st().queue.is_empty() {
+            return n;
+        }
+        let spent = start.elapsed().as_millis() as u32;
+        let left = if ms == u32::MAX {
+            5
+        } else {
+            ms.saturating_sub(spent).min(5)
+        };
+        let r = super::kernel32::wait(&hs, all, left);
+        if r != super::kernel32::WAIT_TIMEOUT
+            || (ms != u32::MAX && start.elapsed().as_millis() as u32 >= ms)
+        {
+            return r;
+        }
+    }
+}
+
+/// PostThreadMessageA(thread, msg, wp, lp)
+fn post_thread_message(c: &mut Cpu) -> u32 {
+    post_to_thread(arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3));
+    1
+}
+
+/// SendMessageCallbackA(h, msg, wp, lp, callback, data): sent at once; the callback is not
+/// called (no game seen uses its answer).
+fn send_message_callback(c: &mut Cpu) -> u32 {
+    let (h, m, wp, lp) = (arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3));
+    send(c, h, m, wp, lp);
+    1
+}
+
+/// GetClipCursor(&rect): the whole screen.
+fn get_clip_cursor(c: &mut Cpu) -> u32 {
+    let p = arg(c, 0);
+    let (w, h) = window::frame_size();
+    for (k, v) in [0, 0, w, h].into_iter().enumerate() {
+        mem().wr32(p + 4 * k as u32, v);
+    }
+    1
+}
+
+/// MessageBoxW(owner, text, caption, type): only logged, answered with OK.
+fn message_box_w(c: &mut Cpu) -> u32 {
+    let wstr = |mut a: u32| {
+        let mut v = Vec::new();
+        while a != 0 && mem().rd16(a) != 0 {
+            v.push(mem().rd16(a));
+            a += 2;
+        }
+        String::from_utf16_lossy(&v)
+    };
+    log!("MessageBoxW {}: {}", wstr(arg(c, 2)), wstr(arg(c, 1)));
+    1
+}
+
 fn char_upper(c: &mut Cpu) -> u32 {
     let p = arg(c, 0);
     if p <= 0xffff {
@@ -1605,6 +1714,21 @@ pub const IMPORTS: &[Import] = &[
     ("wvsprintfA", 3, wvsprintf),
     ("CharNextA", 1, char_next),
     ("CharUpperA", 1, char_upper),
+    ("CharUpperBuffA", 2, char_upper_buff),
+    (
+        "MsgWaitForMultipleObjects",
+        5,
+        msg_wait_for_multiple_objects,
+    ),
+    ("PostThreadMessageA", 4, post_thread_message),
+    ("SendMessageCallbackA", 6, send_message_callback),
+    ("GetClipCursor", 1, get_clip_cursor),
+    ("MessageBoxW", 4, message_box_w),
+    // wide-character text: only the C runtime's error paths use them
+    ("SetWindowTextW", 2, ret1),
+    ("SetDlgItemTextW", 3, ret1),
+    ("FillRect", 3, ret1),
+    ("GetWindowDC", 1, get_dc),
     ("CopyRect", 2, copy_rect),
     ("SetRectEmpty", 1, set_rect_empty),
     ("IsRectEmpty", 1, is_rect_empty),

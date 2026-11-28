@@ -262,7 +262,12 @@ fn from_image(path: &Path, root: &Path) -> Result<(), String> {
                 iso.read(&at, &mut bytes).ok()?;
                 Some(bytes)
             };
-            from_cab(&mut read, &path.display().to_string(), &game, "the CD image")
+            from_cab(
+                &mut read,
+                &path.display().to_string(),
+                &game,
+                "the CD image",
+            )
         }
         (None, None) => unreachable!(),
     }
@@ -373,7 +378,9 @@ fn from_cab(
         .iter()
         .position(|f| f.dir.is_empty() && f.name.eq_ignore_ascii_case(exe_name))
     else {
-        return Err(format!("{source} holds no {exe_name}: is it the {title} CD?"));
+        return Err(format!(
+            "{source} holds no {exe_name}: is it the {title} CD?"
+        ));
     };
     let exe = files.remove(at);
     // in the cabs' order: each volume is read once

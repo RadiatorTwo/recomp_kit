@@ -1232,7 +1232,12 @@ impl Glide {
                 let rb = gl.create_renderbuffer().expect("GL renderbuffer");
                 gl.bind_renderbuffer(glow::RENDERBUFFER, Some(rb));
                 gl.renderbuffer_storage(glow::RENDERBUFFER, format, size.0 as i32, size.1 as i32);
-                gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, attachment, glow::RENDERBUFFER, Some(rb));
+                gl.framebuffer_renderbuffer(
+                    glow::FRAMEBUFFER,
+                    attachment,
+                    glow::RENDERBUFFER,
+                    Some(rb),
+                );
                 rb
             });
             gl.bind_renderbuffer(glow::RENDERBUFFER, None);
@@ -1735,9 +1740,10 @@ impl Glide {
                 f32::from_bits(m.rd32(v + 0x28)) * k,
             )
         };
-        // tmu 0's oow, else the vertex's (games that leave it 0: Recoil)
-        let q = |v: u32| match f32::from_bits(m.rd32(v + 0x2c)) {
-            0.0 => match f32::from_bits(m.rd32(v + 0x20)) {
+        // the vertex's oow: without grHints(GR_HINT_STWHINT, GR_STWHINT_W_DIFF_TMU0) Glide
+        // ignores tmu 0's (POD leaves garbage there); tmu 0's when the vertex's is 0 (Recoil)
+        let q = |v: u32| match f32::from_bits(m.rd32(v + 0x20)) {
+            0.0 => match f32::from_bits(m.rd32(v + 0x2c)) {
                 0.0 => 1.0,
                 q => q,
             },
@@ -1842,7 +1848,18 @@ impl Glide {
             if let Some(ms) = ms {
                 gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(ms));
                 gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(src));
-                gl.blit_framebuffer(0, 0, tw, th, 0, 0, tw, th, glow::DEPTH_BUFFER_BIT, glow::NEAREST);
+                gl.blit_framebuffer(
+                    0,
+                    0,
+                    tw,
+                    th,
+                    0,
+                    0,
+                    tw,
+                    th,
+                    glow::DEPTH_BUFFER_BIT,
+                    glow::NEAREST,
+                );
             }
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(src));
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(dst));
@@ -1878,12 +1895,16 @@ impl Glide {
         let w_buffer = matches!(self.state.depth_mode, 2 | 4);
         let mut out = Vec::with_capacity((w * h) as usize);
         for y in 0..h {
-            out.extend(d[((h - 1 - y) * w) as usize..][..w as usize].iter().map(|&v| {
-                // z as drawn (ooz / 65535); w turned round as `buffer_clear` does (an
-                // approximation: Glide keeps w as a 4.12 float)
-                let v = if w_buffer { 1.0 - v } else { v };
-                (v.clamp(0.0, 1.0) * 65535.0).round() as u16
-            }));
+            out.extend(
+                d[((h - 1 - y) * w) as usize..][..w as usize]
+                    .iter()
+                    .map(|&v| {
+                        // z as drawn (ooz / 65535); w turned round as `buffer_clear` does (an
+                        // approximation: Glide keeps w as a 4.12 float)
+                        let v = if w_buffer { 1.0 - v } else { v };
+                        (v.clamp(0.0, 1.0) * 65535.0).round() as u16
+                    }),
+            );
         }
         out
     }
@@ -2943,7 +2964,6 @@ fn clip_window(c: &mut Cpu) -> u32 {
     0
 }
 
-
 fn combine(c: &Cpu) -> [u32; 5] {
     [arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3), arg(c, 4)]
 }
@@ -2970,6 +2990,62 @@ fn tex_combine(c: &mut Cpu) -> u32 {
         ONCE.call_once(|| log!("warn: grTexCombine({rgb}, {alpha}) taken as LOCAL"));
     }
     with(|g, _| g.tex_alpha_zero = alpha == 0);
+    0
+}
+
+/// grTexCombineFunction(tmu, function), Glide 2's short form of grTexCombine: with one TMU
+/// every function but ZERO (0) passes the texture through.
+fn tex_combine_function(c: &mut Cpu) -> u32 {
+    let f = arg(c, 1);
+    if !matches!(f, 0 | 1) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| log!("warn: grTexCombineFunction({f}) taken as DECAL"));
+    }
+    with(|g, _| g.tex_alpha_zero = f == 0);
+    0
+}
+
+/// guColorCombineFunction(function), Glide 2: the grColorCombine it stands for (function,
+/// factor, local, other, invert) as the Glide 2 SDK sets it. Combine functions: 0 zero,
+/// 1 local, 3 scale other, 4 + local, 5 + local alpha, 6 - local, 7 blend; factors: 0 none,
+/// 1 local, 3 local alpha, 4 texture alpha, 8 one; local: 0 iterated, 1 constant; other:
+/// 0 iterated, 1 texture, 2 constant.
+fn color_combine_function(c: &mut Cpu) -> u32 {
+    let v = match arg(c, 0) {
+        0 => [0, 0, 1, 2, 0],     // ZERO
+        1 => [1, 0, 1, 2, 0],     // CCRGB
+        2 | 3 => [1, 0, 0, 2, 0], // ITRGB, ITRGB_DELTA0
+        4 => [3, 8, 1, 1, 0],     // DECAL_TEXTURE
+        5 => [3, 1, 1, 1, 0],     // TEXTURE_TIMES_CCRGB
+        6 | 7 => [3, 1, 0, 1, 0], // TEXTURE_TIMES_ITRGB (DELTA0)
+        8 => [5, 1, 0, 1, 0],     // TEXTURE_TIMES_ITRGB_ADD_ALPHA
+        9 => [3, 3, 1, 1, 0],     // TEXTURE_TIMES_ALPHA
+        10 => [4, 3, 0, 1, 0],    // TEXTURE_TIMES_ALPHA_ADD_ITRGB
+        11 => [4, 8, 0, 1, 0],    // TEXTURE_ADD_ITRGB
+        12 => [6, 8, 0, 1, 0],    // TEXTURE_SUB_ITRGB
+        13 => [7, 4, 0, 2, 0],    // CCRGB_BLEND_ITRGB_ON_TEXALPHA
+        14 => [4, 3, 0, 1, 0],    // DIFF_SPEC_A
+        15 => [5, 1, 0, 1, 0],    // DIFF_SPEC_B
+        _ => [0, 0, 1, 2, 1],     // ONE: zero, inverted
+    };
+    with(|g, _| g.cc = v);
+    0
+}
+
+/// guAlphaSource(source), Glide 2: the grAlphaCombine it stands for (function, factor, local,
+/// other, invert) as the Glide 2 SDK sets it.
+fn alpha_source(c: &mut Cpu) -> u32 {
+    let v = match arg(c, 0) {
+        // constant colour's alpha: LOCAL, NONE, LOCAL_CONSTANT, OTHER_NONE
+        0 => [1, 0, 1, 2, 0],
+        // iterated alpha: LOCAL, NONE, LOCAL_ITERATED, OTHER_NONE
+        1 => [1, 0, 0, 2, 0],
+        // texture alpha: SCALE_OTHER, ONE, LOCAL_NONE, OTHER_TEXTURE
+        2 => [3, 8, 1, 1, 0],
+        // texture alpha times iterated alpha: SCALE_OTHER, LOCAL, LOCAL_ITERATED, OTHER_TEXTURE
+        _ => [3, 1, 0, 1, 0],
+    };
+    with(|g, _| g.ac = v);
     0
 }
 
@@ -3204,6 +3280,10 @@ const FUNCTIONS: &[(&str, fn(&mut Cpu) -> u32)] = &[
     ("grColorCombine", color_combine),
     ("grAlphaCombine", alpha_combine),
     ("grTexCombine", tex_combine),
+    ("grTexCombineFunction", tex_combine_function),
+    ("guAlphaSource", alpha_source),
+    ("guColorCombineFunction", color_combine_function),
+    ("guTexCombineFunction", tex_combine_function),
     ("grConstantColorValue", constant_color),
     ("grAlphaBlendFunction", alpha_blend),
     ("grAlphaTestFunction", alpha_test_function),

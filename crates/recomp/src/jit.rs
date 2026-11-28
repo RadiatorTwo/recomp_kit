@@ -415,7 +415,11 @@ fn compile_all(
                             let base = ctx.func.params.base_srcloc();
                             let mut locs: Vec<(u32, u32)> = Vec::new();
                             for l in c.buffer.get_srclocs_sorted() {
-                                let g = if l.loc.is_abs() { l.loc.as_abs() } else { l.loc.relocate(base) };
+                                let g = if l.loc.is_abs() {
+                                    l.loc.as_abs()
+                                } else {
+                                    l.loc.relocate(base)
+                                };
                                 if !g.is_default() && locs.last().is_none_or(|x| x.1 != g.bits()) {
                                     locs.push((l.start, g.bits()));
                                 }
@@ -635,8 +639,10 @@ fn dump(addr: u32, code: &[u8], locs: &[(u32, u32)]) {
     for i in &mut d {
         // the guest instructions whose code starts here
         for &(_, g) in locs.iter().filter(|l| l.0 as u64 == i.ip()) {
-            out += &format!("; {g:#x}
-");
+            out += &format!(
+                "; {g:#x}
+"
+            );
         }
         let mut t = String::new();
         f.format(&i, &mut t);

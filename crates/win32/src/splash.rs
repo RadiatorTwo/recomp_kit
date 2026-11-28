@@ -383,7 +383,11 @@ mod unix {
     fn open_folder() {
         let dir = crate::setup::root();
         let _ = std::fs::create_dir_all(&dir);
-        let tool = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let tool = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
         let _ = Command::new(tool).arg(&dir).spawn();
     }
 
@@ -445,7 +449,11 @@ mod unix {
             };
             let mut px = vec![BACK; (W * H) as usize];
             text(&mut px, 10, 10, crate::game::id().title, TITLE);
-            let bottom = if self.failed { buttons()[0].0[1] - 6 } else { H - 10 };
+            let bottom = if self.failed {
+                buttons()[0].0[1] - 6
+            } else {
+                H - 10
+            };
             for (i, line) in wrap(&self.text, W - 20).iter().enumerate() {
                 let y = 30 + 11 * i as i32;
                 if y + 8 > bottom {

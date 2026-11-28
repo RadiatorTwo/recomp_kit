@@ -6,6 +6,7 @@
 //! a call there ends in `rt_foreign` and our event handler, which runs the Rust function,
 //! puts its result in eax and removes the return address and (stdcall) arguments.
 
+pub mod adpcm;
 pub mod advapi32;
 pub mod avi;
 pub mod bloom;
@@ -604,6 +605,8 @@ pub struct GuestThread {
     cv: Condvar,
     /// THREAD_PRIORITY_* (-15..15)
     pub prio: AtomicI32,
+    /// TerminateThread: suspended for good (ResumeThread does nothing)
+    killed: std::sync::atomic::AtomicBool,
 }
 
 impl GuestThread {
@@ -628,11 +631,31 @@ impl GuestThread {
         was
     }
 
+    /// TerminateThread: the thread stops where a suspension would stop it and never goes on
+    /// (its host thread stays parked until the process ends).
+    pub fn terminate(&self) {
+        if !self.killed.swap(true, Ordering::Relaxed) {
+            self.suspend();
+        }
+    }
+
+    /// Whether TerminateThread ended this thread.
+    pub fn killed(&self) -> bool {
+        self.killed.load(Ordering::Relaxed)
+    }
+
+    /// The calling thread, ended by TerminateThread: it stops here for good.
+    pub fn stop_if_killed(&self) {
+        if self.killed() {
+            self.wait_resumed();
+        }
+    }
+
     /// ResumeThread: the count before; the thread goes on when it reaches 0.
     pub fn resume(&self) -> u32 {
         let mut n = lock(&self.suspend);
         let was = *n;
-        if was > 0 {
+        if was > 0 && !self.killed() {
             *n -= 1;
             self.suspends.store(*n, Ordering::Relaxed);
             if *n == 0 {
@@ -663,6 +686,7 @@ pub fn guest_thread(id: u32) -> std::sync::Arc<GuestThread> {
                 suspends: std::sync::atomic::AtomicU32::new(0),
                 cv: Condvar::new(),
                 prio: AtomicI32::new(0),
+                killed: std::sync::atomic::AtomicBool::new(false),
             })
         })
         .clone()
@@ -911,6 +935,9 @@ fn on_event(c: &mut Cpu, e: Event) {
                 }
             };
             LAST_CALL.store(mem().rd32(c.r[ESP]), std::sync::atomic::Ordering::Relaxed);
+            if WATCHING.load(Ordering::Relaxed) {
+                lock(&THREAD_CALLS).insert(kernel32::thread_id(), mem().rd32(c.r[ESP]));
+            }
             let t0 = prof().then(std::time::Instant::now);
             // hundreds of thousands of Glide calls a second: handing the turn over at each made
             // the game thread wait for the others again and again. Those that never wait keep
@@ -943,6 +970,10 @@ fn on_event(c: &mut Cpu, e: Event) {
         Event::Unimpl(a) => fatal(c, &format!("unsupported instruction at {a:#x}")),
     }
 }
+
+/// <PREFIX>_WATCH: each guest thread's last import call (its return address).
+static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static THREAD_CALLS: Mutex<BTreeMap<u32, u32>> = Mutex::new(BTreeMap::new());
 
 /// Return address of the last import call, for crash reports.
 static LAST_CALL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1130,6 +1161,18 @@ fn host_path_in(root: &Path, parts: &[&str]) -> PathBuf {
 /// folder. Files the installer would have copied from the CD (the Video folder) may only exist
 /// in the CD's top folder, the game folder's parent: that is tried second.
 pub fn host_path(guest: &str) -> PathBuf {
+    // the installed game's folder (GetModuleFileNameA, an .ini file's "Directory=") is the
+    // game folder
+    let dir = crate::game::id().install_dir.trim_end_matches('\\');
+    let guest = match guest.get(..dir.len()) {
+        Some(head)
+            if head.eq_ignore_ascii_case(dir)
+                && matches!(guest.as_bytes().get(dir.len()), None | Some(b'\\' | b'/')) =>
+        {
+            &guest[dir.len()..]
+        }
+        _ => guest,
+    };
     let g = if guest.len() >= 2 && guest.as_bytes()[1] == b':' {
         &guest[2..]
     } else {
@@ -1201,7 +1244,7 @@ pub(crate) fn find_import(dll: &str, name: &str) -> Option<&'static Import> {
         "WINMM.DLL" => &[dsound::IMPORTS, misc::IMPORTS, waveout::IMPORTS],
         "OLE32.DLL" => &[dshow::IMPORTS, misc::IMPORTS],
         "DINPUT.DLL" => &[dinput::IMPORTS],
-        "AVIFIL32.DLL" | "MSVFW32.DLL" => &[avi::IMPORTS],
+        "AVIFIL32.DLL" | "MSVFW32.DLL" => &[avi::IMPORTS, misc::IMPORTS],
         _ => &[misc::IMPORTS],
     };
     tables.iter().flat_map(|t| t.iter()).find(|i| i.0 == name)
@@ -1296,7 +1339,9 @@ pub fn run_game(img: &Image, dlls: &[Image], game_dir: PathBuf) -> u32 {
     rt::set_yield(turn_yield);
     catch_faults();
     if recomp::config::env("WATCH").is_some() {
-        // where the game is, every 2 s (for hangs)
+        // where the game is, every 2 s (for hangs): the last import call, and per thread its
+        // last one and what it waits for
+        WATCHING.store(true, Ordering::Relaxed);
         std::thread::spawn(|| {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1309,6 +1354,12 @@ pub fn run_game(img: &Image, dlls: &[Image], game_dir: PathBuf) -> u32 {
                     LAST_CALL.load(Ordering::Relaxed),
                     rt::POLL.load(Ordering::Relaxed)
                 );
+                for (id, ret) in lock(&THREAD_CALLS).iter() {
+                    log!("watch:   thread {id:#x}: last import call returns to {ret:#x}");
+                    if let Some(w) = kernel32::waits_of(*id) {
+                        log!("watch:     waits for {w}");
+                    }
+                }
             }
         });
     }

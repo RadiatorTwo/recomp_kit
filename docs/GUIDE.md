@@ -444,7 +444,16 @@ Analog controls (a racing game): find the function the game asks for a control's
 and hook it, answering from `Pad::stick` and `Pad::triggers` (0..1, recorded as
 `pad@RT=0.4`); a squared stick steers less twitchily (motorhead_rust `pad.rs`).
 `Game::pad_buttons` changes which buttons the game sees (Motorhead's menus confirm with the
-first button: A is reported there).
+first button: A is reported there). `Game::pad_start` decides what Start is: Escape (pause,
+the default), Enter in the game's menus, nothing while the game waits for a control to assign
+(then the game can bind Start as a button). A game's own control options that take the
+joystick's buttons: give each pad button a code the game does not use and a name for it
+(motorhead_rust `controls.rs`: codes 0xe1..0xe8 shown as "Pad A", "Pad Start"), so every
+button can be assigned there. In menus: D-pad as arrows, Select as Escape; a game's sliders
+moved per frame step too fast with a held button: one tap one step, then a pause and a ramp
+(motorhead_rust `controls::menu_step`). The log describes every pad once (name, vendor and
+product, gilrs' mapping, the codes of RT/LT and the Z axes) and a trigger's first move: what
+a player's report of "triggers do nothing" needs.
 
 ## 9. Sound, video, network, installation
 
@@ -452,8 +461,10 @@ first button: A is reported there).
 - MPEG-1 videos through DirectShow: done (`dshow.rs`, `mpeg/`). Smacker: compile the
   `SMACKW32.DLL` that comes with the game along with the EXE (`Game::dlls`, with a base
   outside our heap, see motorhead_rust). Its sound goes through waveOut (`waveout.rs`, into
-  the mixer's stream). Bink and
-  AVI are still missing.
+  the mixer's stream). AVI through Video for Windows: done (`avi.rs`: AVIStreamRead with
+  ICDecompress as Recoil, AVIFileOpenA with AVIStreamGetFrame as POD; Cinepak, Indeo 4 and 5;
+  MS ADPCM sound through waveOut, `adpcm.rs`). Games that check SYSTEM.INI [Drivers32] for a
+  codec find the ones we decode (`avi::codec_driver`). Bink is still missing.
 - DirectPlay (TCP/UDP): done for what Future Cop needs (`dplay.rs`).
 - Installation: `Identity::required` (what must lie next to the EXE), `game_files` (what moves
   along: sounds, fonts, save games), `video_marker` (a file in the CD's video folder). Setup
@@ -512,7 +523,8 @@ Environment variables only for scripted tests.
    "call to unknown address" with an address in the heap: the game jumps into code from its
    data files (Motorhead: fonts, sprites). Replace the game functions that jump there with
    hooks and interpret the loaded code (LESSONS, Discovery).
-2. Hangs: `<PREFIX>_WATCH=1` → the last import call. Often a thread waiting for another one
+2. Hangs: `<PREFIX>_WATCH=1` → the last import call, and per thread its last one and what it
+   waits for (handles and their state). Often a thread waiting for another one
    (see docs/LESSONS.md, "Threads").
 3. Wrong result of a function: the difference test, or rebuild the function as a test snippet.
 4. Graphics glitches: `<PREFIX>_SHOT` with `{t}`, compare the pictures.

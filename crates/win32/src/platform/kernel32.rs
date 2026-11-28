@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 const INVALID_HANDLE: u32 = 0xffff_ffff;
-const WAIT_TIMEOUT: u32 = 0x102;
+pub(crate) const WAIT_TIMEOUT: u32 = 0x102;
 const INFINITE: u32 = 0xffff_ffff;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_INVALID_HANDLE: u32 = 6;
@@ -31,6 +31,12 @@ pub enum Obj {
     Mutex {
         owner: u32,
         count: u32,
+        /// its owner ended without releasing it: the next wait gets WAIT_ABANDONED
+        abandoned: bool,
+    },
+    Semaphore {
+        count: u32,
+        max: u32,
     },
     Thread {
         id: u32,
@@ -80,6 +86,7 @@ pub fn object_kinds() -> Vec<(u32, u32)> {
                     Obj::Thread { .. } => 5,
                     Obj::Heap => 6,
                     Obj::Find { .. } => 7,
+                    Obj::Semaphore { .. } => 8,
                 },
             )
         })
@@ -94,6 +101,7 @@ pub fn object_states() -> Vec<(u32, u64)> {
     for (&h, o) in &g.map {
         match o {
             Obj::Event { set, .. } => v.push((h, *set as u64)),
+            Obj::Semaphore { count, .. } => v.push((h, *count as u64)),
             Obj::File(f) => v.push((h, f.lock().unwrap().stream_position().unwrap_or(0))),
             _ => {}
         }
@@ -108,6 +116,7 @@ pub fn set_object_states(states: &[(u32, u64)]) {
     for &(h, s) in states {
         match g.map.get_mut(&h) {
             Some(Obj::Event { set, .. }) => *set = s != 0,
+            Some(Obj::Semaphore { count, .. }) => *count = s as u32,
             Some(Obj::File(f)) => {
                 let _ = f.lock().unwrap().seek(SeekFrom::Start(s));
             }
@@ -627,6 +636,25 @@ fn exe_path() -> String {
         crate::game::id().install_dir,
         crate::game::id().exe
     )
+}
+
+/// GetModuleFileNameW: as GetModuleFileNameA, in UTF-16.
+fn get_module_file_name_w(c: &mut Cpu) -> u32 {
+    let (h, buf, n) = (arg(c, 0), arg(c, 1), arg(c, 2));
+    let path = match module::module_at(h) {
+        Some(m) => m.guest_path(),
+        None => exe_path(),
+    };
+    if n == 0 {
+        return 0;
+    }
+    let w: Vec<u16> = path.encode_utf16().collect();
+    let k = w.len().min(n as usize - 1);
+    for (i, &ch) in w[..k].iter().enumerate() {
+        mem().wr16(buf + 2 * i as u32, ch);
+    }
+    mem().wr16(buf + 2 * k as u32, 0);
+    k as u32
 }
 
 fn get_module_file_name(c: &mut Cpu) -> u32 {
@@ -1193,6 +1221,7 @@ fn create_mutex(c: &mut Cpu) -> u32 {
     objects().add(Obj::Mutex {
         owner,
         count: (owner != 0) as u32,
+        abandoned: false,
     })
 }
 
@@ -1201,7 +1230,7 @@ fn release_mutex(c: &mut Cpu) -> u32 {
     let me = thread_id();
     let mut g = objects();
     match g.map.get_mut(&arg(c, 0)) {
-        Some(Obj::Mutex { owner, count }) if *owner == me && *count > 0 => {
+        Some(Obj::Mutex { owner, count, .. }) if *owner == me && *count > 0 => {
             *count -= 1;
             if *count == 0 {
                 *owner = 0;
@@ -1211,6 +1240,47 @@ fn release_mutex(c: &mut Cpu) -> u32 {
         }
         _ => {
             set_last_error(288); // ERROR_NOT_OWNER
+            0
+        }
+    }
+}
+
+/// CreateSemaphoreA(attributes, initial, max, name).
+fn create_semaphore(c: &mut Cpu) -> u32 {
+    objects().add(Obj::Semaphore {
+        count: arg(c, 1),
+        max: arg(c, 2),
+    })
+}
+
+/// ReleaseSemaphore(h, 1) for a hook: whether the count went up (not past the maximum).
+pub fn semaphore_release(h: u32) -> bool {
+    let mut g = objects();
+    match g.map.get_mut(&h) {
+        Some(Obj::Semaphore { count, max }) if *count < *max => {
+            *count += 1;
+            SIGNAL.notify_all();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// ReleaseSemaphore(h, n, &previous): the count goes up by n, never past the maximum.
+fn release_semaphore(c: &mut Cpu) -> u32 {
+    let (h, n, prev) = (arg(c, 0), arg(c, 1), arg(c, 2));
+    let mut g = objects();
+    match g.map.get_mut(&h) {
+        Some(Obj::Semaphore { count, max }) if n > 0 && *count + n <= *max => {
+            if prev != 0 {
+                mem().wr32(prev, *count);
+            }
+            *count += n;
+            SIGNAL.notify_all();
+            1
+        }
+        _ => {
+            set_last_error(298); // ERROR_TOO_MANY_POSTS
             0
         }
     }
@@ -1227,11 +1297,23 @@ fn signalled(g: &mut Objects, h: u32, take: bool) -> bool {
             }
             s
         }
-        Some(Obj::Mutex { owner, count }) => {
+        Some(Obj::Mutex {
+            owner,
+            count,
+            abandoned,
+        }) => {
             let s = *owner == 0 || *owner == me;
             if s && take {
                 *owner = me;
                 *count += 1;
+                *abandoned = false;
+            }
+            s
+        }
+        Some(Obj::Semaphore { count, .. }) => {
+            let s = *count > 0;
+            if s && take {
+                *count -= 1;
             }
             s
         }
@@ -1240,20 +1322,72 @@ fn signalled(g: &mut Objects, h: u32, take: bool) -> bool {
     }
 }
 
-fn wait(handles: &[u32], all: bool, ms: u32) -> u32 {
+/// WAIT_ABANDONED_0: a mutex whose owner ended without releasing it (TerminateThread).
+const WAIT_ABANDONED: u32 = 0x80;
+
+fn abandoned(g: &Objects, h: u32) -> bool {
+    matches!(
+        g.map.get(&h),
+        Some(Obj::Mutex {
+            abandoned: true,
+            ..
+        })
+    )
+}
+
+/// <PREFIX>_WATCH: what a waiting thread waits for (its handles and their state), else None.
+pub fn waits_of(id: u32) -> Option<String> {
+    let w = WAITS.lock().unwrap().get(&id).cloned()?;
+    let g = objects();
+    let d: Vec<String> = w
+        .iter()
+        .map(|h| match g.map.get(h) {
+            Some(Obj::Event { manual, set }) => format!("{h:#x} event set {set} manual {manual}"),
+            Some(Obj::Mutex { owner, count, .. }) => {
+                format!("{h:#x} mutex owner {owner:#x} count {count}")
+            }
+            Some(Obj::Semaphore { count, .. }) => format!("{h:#x} semaphore {count}"),
+            Some(Obj::Thread { id, done, .. }) => format!("{h:#x} thread {id:#x} done {done}"),
+            Some(_) => format!("{h:#x} other"),
+            None => format!("{h:#x} gone"),
+        })
+        .collect();
+    Some(d.join(", "))
+}
+
+static WAITS: Mutex<BTreeMap<u32, Vec<u32>>> = Mutex::new(BTreeMap::new());
+
+pub(crate) fn wait(handles: &[u32], all: bool, ms: u32) -> u32 {
+    WAITS.lock().unwrap().insert(thread_id(), handles.to_vec());
+    let r = wait_for(handles, all, ms);
+    WAITS.lock().unwrap().remove(&thread_id());
+    r
+}
+
+fn wait_for(handles: &[u32], all: bool, ms: u32) -> u32 {
     let until = (ms != INFINITE).then(|| Instant::now() + Duration::from_millis(ms as u64));
+    let me = super::my_thread();
     let mut g = objects();
     loop {
+        // ended by TerminateThread while waiting: it takes nothing (a semaphore taken here
+        // stayed with the dead thread: POD's game thread, the shutdown then hung)
+        if me.killed() {
+            drop(g);
+            me.stop_if_killed();
+            unreachable!("a thread ended by TerminateThread went on");
+        }
         if all {
             if handles.iter().all(|&h| signalled(&mut g, h, false)) {
+                let lost = handles.iter().any(|&h| abandoned(&g, h));
                 for &h in handles {
                     signalled(&mut g, h, true);
                 }
-                return 0;
+                return if lost { WAIT_ABANDONED } else { 0 };
             }
         } else if let Some(k) = handles.iter().position(|&h| signalled(&mut g, h, false)) {
+            let lost = abandoned(&g, handles[k]);
             signalled(&mut g, handles[k], true);
-            return k as u32;
+            return k as u32 + if lost { WAIT_ABANDONED } else { 0 };
         }
         let (ng, timed_out) = wait_signal(g, until);
         g = ng;
@@ -1397,8 +1531,53 @@ fn get_thread_priority(c: &mut Cpu) -> u32 {
     thread_of(arg(c, 0)).map_or(0x7fff_ffff, |t| t.prio.load(Ordering::Relaxed) as u32)
 }
 
+/// TerminateThread(h, code): the thread stops where a suspension would stop it (a loop head,
+/// back from an import, or in a wait without taking anything) and never runs again; its handle
+/// is signalled with the code and the mutexes it holds are abandoned. POD's main thread ends
+/// its game thread this way while that sleeps (Sleep(5000) once the game is to quit).
 fn terminate_thread(c: &mut Cpu) -> u32 {
-    log!("warn: TerminateThread({:#x}) ignored", arg(c, 0));
+    let (h, code) = (arg(c, 0), arg(c, 1));
+    let id = if h == 0xffff_fffe {
+        Some(thread_id())
+    } else {
+        match objects().map.get(&h) {
+            Some(&Obj::Thread { id, .. }) => Some(id),
+            _ => None,
+        }
+    };
+    let Some(id) = id else {
+        set_last_error(ERROR_INVALID_HANDLE);
+        return 0;
+    };
+    let t = super::guest_thread(id);
+    t.terminate();
+    {
+        let mut g = objects();
+        for o in g.map.values_mut() {
+            match o {
+                Obj::Thread {
+                    id: i,
+                    done,
+                    code: c,
+                    ..
+                } if *i == id && !*done => {
+                    *done = true;
+                    *c = code;
+                }
+                Obj::Mutex {
+                    owner,
+                    count,
+                    abandoned,
+                } if *owner == id => {
+                    (*owner, *count, *abandoned) = (0, 0, true);
+                }
+                _ => {}
+            }
+        }
+    }
+    SIGNAL.notify_all();
+    // a thread ending itself stops here
+    t.wait_if_self();
     1
 }
 
@@ -1494,10 +1673,10 @@ fn inside(root: &std::path::Path, p: &std::path::Path) -> bool {
     while let Some(d) = dir {
         if let Ok(real) = std::fs::canonicalize(d) {
             let rest = p.strip_prefix(d).map_or(false, |r| {
-                r.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                r.components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
             });
-            return rest
-                && std::fs::canonicalize(root).is_ok_and(|g| real.starts_with(g));
+            return rest && std::fs::canonicalize(root).is_ok_and(|g| real.starts_with(g));
         }
         dir = d.parent();
     }
@@ -1566,6 +1745,8 @@ pub struct FindEntry {
     time: u64,
 }
 
+const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+
 /// FILE_ATTRIBUTE_ flags: directory 0x10, read-only 1, else normal 0x80.
 fn attributes(md: &std::fs::Metadata) -> u32 {
     if md.is_dir() {
@@ -1628,6 +1809,13 @@ fn find_first_file(c: &mut Cpu) -> u32 {
         // a path without wildcards: that file or folder itself
         if let Ok(md) = std::fs::metadata(host_path(&pattern)) {
             entries.push(entry(mask.to_string(), &md));
+        } else if super::avi::is_codec_dll(&pattern) {
+            entries.push(FindEntry {
+                name: mask.to_string(),
+                attributes: FILE_ATTRIBUTE_NORMAL,
+                size: 0,
+                time: 0,
+            });
         }
     } else if let Ok(list) = std::fs::read_dir(host_path(if dir.is_empty() { "." } else { dir })) {
         for e in list.flatten() {
@@ -1678,8 +1866,10 @@ fn find_close(c: &mut Cpu) -> u32 {
 }
 
 fn get_file_attributes(c: &mut Cpu) -> u32 {
-    match std::fs::metadata(host_path(&cstr(arg(c, 0)))) {
+    let path = cstr(arg(c, 0));
+    match std::fs::metadata(host_path(&path)) {
         Ok(md) => attributes(&md),
+        Err(_) if super::avi::is_codec_dll(&path) => FILE_ATTRIBUTE_NORMAL,
         Err(_) => {
             set_last_error(ERROR_FILE_NOT_FOUND);
             INVALID_HANDLE
@@ -1789,7 +1979,10 @@ fn delete_file(c: &mut Cpu) -> u32 {
 fn copy_file(c: &mut Cpu) -> u32 {
     let (from, to) = (host_path(&cstr(arg(c, 0))), host_path(&cstr(arg(c, 1))));
     if !inside_game(&to) {
-        log!("CopyFileA {}: outside the game folder, not written", to.display());
+        log!(
+            "CopyFileA {}: outside the game folder, not written",
+            to.display()
+        );
         set_last_error(5);
         return 0;
     }
@@ -1810,7 +2003,11 @@ fn copy_file(c: &mut Cpu) -> u32 {
 fn move_file(c: &mut Cpu) -> u32 {
     let (from, to) = (host_path(&cstr(arg(c, 0))), host_path(&cstr(arg(c, 1))));
     if !inside_game(&from) || !inside_game(&to) {
-        log!("MoveFileA {} -> {}: outside the game folder, kept", from.display(), to.display());
+        log!(
+            "MoveFileA {} -> {}: outside the game folder, kept",
+            from.display(),
+            to.display()
+        );
         set_last_error(5);
         return 0;
     }
@@ -1837,7 +2034,9 @@ fn get_temp_file_name(c: &mut Cpu) -> u32 {
     let n = if unique != 0 {
         unique & 0xffff
     } else {
-        let n = (1..0xffff).find(|&n| !host_path(&name(n)).exists()).unwrap_or(1);
+        let n = (1..0xffff)
+            .find(|&n| !host_path(&name(n)).exists())
+            .unwrap_or(1);
         let path = host_path(&name(n));
         if inside_game(&path) {
             let _ = std::fs::File::create(&path);
@@ -1846,6 +2045,217 @@ fn get_temp_file_name(c: &mut Cpu) -> u32 {
     };
     put_cstr(out, &name(n), 260);
     n
+}
+
+// ---- .ini files ----------------------------------------------------------------------------------
+
+/// The host path of a profile file: a bare name is in the Windows folder (GetWindowsDirectoryA).
+fn profile_path(file: &str) -> std::path::PathBuf {
+    if file.contains(['\\', '/', ':']) {
+        host_path(file)
+    } else {
+        host_path(&format!("{WINDOWS_DIR}\\{file}"))
+    }
+}
+
+/// The lines of a profile file (bytes as Latin-1), none if it does not exist.
+fn profile_lines(file: &str) -> Vec<String> {
+    std::fs::read(profile_path(file))
+        .map(|b| {
+            let t: String = b.iter().map(|&b| b as char).collect();
+            t.lines().map(str::to_string).collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The name in a section's header line.
+fn profile_header(l: &str) -> Option<&str> {
+    l.trim().strip_prefix('[')?.strip_suffix(']')
+}
+
+/// Where `section` starts (its header line) and ends (the next header or the end).
+fn profile_section(lines: &[String], section: &str) -> Option<(usize, usize)> {
+    let start = lines
+        .iter()
+        .position(|l| profile_header(l).is_some_and(|h| h.eq_ignore_ascii_case(section)))?;
+    let end = lines[start + 1..]
+        .iter()
+        .position(|l| profile_header(l).is_some())
+        .map_or(lines.len(), |k| start + 1 + k);
+    Some((start, end))
+}
+
+/// The line of `key` in `lines[lo..hi]` and its value.
+fn profile_key(lines: &[String], lo: usize, hi: usize, key: &str) -> Option<(usize, String)> {
+    (lo..hi).find_map(|k| {
+        let (name, v) = lines[k].split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case(key)
+            .then(|| (k, v.trim().to_string()))
+    })
+}
+
+fn profile_value(file: &str, section: &str, key: &str) -> Option<String> {
+    let lines = profile_lines(file);
+    let found = profile_section(&lines, section)
+        .and_then(|(lo, hi)| profile_key(&lines, lo + 1, hi, key).map(|(_, v)| v));
+    // SYSTEM.INI names the video codecs we decode (avi.rs), as if they were installed
+    let system_ini = file
+        .rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|f| f.eq_ignore_ascii_case("system.ini"));
+    found.or_else(|| {
+        (system_ini && section.eq_ignore_ascii_case("Drivers32"))
+            .then(|| super::avi::codec_driver(key).map(str::to_string))
+            .flatten()
+    })
+}
+
+/// GetPrivateProfileIntA(section, key, default, file).
+fn get_private_profile_int(c: &mut Cpu) -> u32 {
+    let (section, key, default, file) =
+        (cstr(arg(c, 0)), cstr(arg(c, 1)), arg(c, 2), cstr(arg(c, 3)));
+    profile_value(&file, &section, &key)
+        .and_then(|v| {
+            let digits: String = v
+                .chars()
+                .enumerate()
+                .take_while(|&(k, c)| c.is_ascii_digit() || (k == 0 && c == '-'))
+                .map(|(_, c)| c)
+                .collect();
+            digits.parse::<i32>().ok()
+        })
+        .map_or(default, |v| v as u32)
+}
+
+/// GetPrivateProfileStringA(section, key, default, buf, n, file). A null section lists the
+/// sections, a null key the section's keys (each NUL-terminated, a second NUL at the end).
+fn get_private_profile_string(c: &mut Cpu) -> u32 {
+    let (section, key, default, buf, n, file) = (
+        arg(c, 0),
+        arg(c, 1),
+        arg(c, 2),
+        arg(c, 3),
+        arg(c, 4),
+        cstr(arg(c, 5)),
+    );
+    if section == 0 || key == 0 {
+        let lines = profile_lines(&file);
+        let names: Vec<String> = if section == 0 {
+            lines
+                .iter()
+                .filter_map(|l| profile_header(l).map(str::to_string))
+                .collect()
+        } else {
+            profile_section(&lines, &cstr(section)).map_or(Vec::new(), |(lo, hi)| {
+                lines[lo + 1..hi]
+                    .iter()
+                    .filter_map(|l| Some(l.split_once('=')?.0.trim().to_string()))
+                    .collect()
+            })
+        };
+        if n < 2 {
+            return 0;
+        }
+        let mut out: Vec<u8> = Vec::new();
+        for name in names {
+            out.extend(name.chars().map(|c| c as u8));
+            out.push(0);
+        }
+        out.push(0);
+        let k = out.len().max(2).min(n as usize);
+        out.resize(k, 0);
+        out[k - 2] = 0;
+        out[k - 1] = 0;
+        mem().slice(buf, k).copy_from_slice(&out);
+        return (k - 2) as u32;
+    }
+    let v = profile_value(&file, &cstr(section), &cstr(key)).unwrap_or_else(|| {
+        if default == 0 {
+            String::new()
+        } else {
+            cstr(default)
+        }
+    });
+    put_cstr(buf, &v, n)
+}
+
+/// WritePrivateProfileStringA(section, key, value, file): a null key removes the section, a
+/// null value the key. Only inside the game folder.
+fn write_private_profile_string(c: &mut Cpu) -> u32 {
+    let (section, key, value, file) = (cstr(arg(c, 0)), arg(c, 1), arg(c, 2), cstr(arg(c, 3)));
+    let path = profile_path(&file);
+    if !inside_game(&path) {
+        log!(
+            "WritePrivateProfileStringA {}: outside the game folder, not written",
+            path.display()
+        );
+        return 0;
+    }
+    let mut lines = profile_lines(&file);
+    let found = profile_section(&lines, &section);
+    if key == 0 {
+        if let Some((lo, hi)) = found {
+            lines.drain(lo..hi);
+        }
+    } else {
+        let key = cstr(key);
+        let (lo, hi) = found.unwrap_or_else(|| {
+            lines.push(format!("[{section}]"));
+            (lines.len() - 1, lines.len())
+        });
+        match (profile_key(&lines, lo + 1, hi, &key), value) {
+            (Some((k, _)), 0) => {
+                lines.remove(k);
+            }
+            (Some((k, _)), v) => lines[k] = format!("{key}={}", cstr(v)),
+            (None, 0) => {}
+            (None, v) => lines.insert(hi, format!("{key}={}", cstr(v))),
+        }
+    }
+    let text: Vec<u8> = lines
+        .iter()
+        .flat_map(|l| l.chars().map(|c| c as u8).chain(*b"\r\n"))
+        .collect();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&path, text).is_ok() as u32
+}
+
+/// The Windows folder the game is told about (GetWindowsDirectoryA); a profile file named
+/// without a folder is there, below the game folder (`host_path`).
+const WINDOWS_DIR: &str = "C:\\WINDOWS";
+
+fn get_windows_directory(c: &mut Cpu) -> u32 {
+    let (buf, n) = (arg(c, 0), arg(c, 1));
+    if WINDOWS_DIR.len() as u32 >= n {
+        return WINDOWS_DIR.len() as u32 + 1;
+    }
+    put_cstr(buf, WINDOWS_DIR, n)
+}
+
+/// VirtualQuery(address, &info, size): one committed read-write page there.
+fn virtual_query(c: &mut Cpu) -> u32 {
+    let (a, p, n) = (arg(c, 0), arg(c, 1), arg(c, 2));
+    if n < 28 {
+        return 0;
+    }
+    let page = a & !0xfff;
+    // base, allocation base, allocation protect, region size, state, protect, type
+    let info = [page, page, 4, 0x1000, 0x1000, 4, 0x2_0000];
+    for (k, v) in info.into_iter().enumerate() {
+        mem().wr32(p + 4 * k as u32, v);
+    }
+    28
+}
+
+/// GetExitCodeProcess(h, &code): the processes started (CreateProcessA) have ended with 0.
+fn get_exit_code_process(c: &mut Cpu) -> u32 {
+    if arg(c, 1) != 0 {
+        mem().wr32(arg(c, 1), 0);
+    }
+    1
 }
 
 /// GetProfileIntA(section, key, default): win.ini has nothing.
@@ -1861,7 +2271,11 @@ fn load_module(c: &mut Cpu) -> u32 {
 
 /// CreateProcessA: no other programs run (Mplayer, the setup).
 fn create_process(c: &mut Cpu) -> u32 {
-    log!("CreateProcessA {:?} {:?}: not started", cstr(arg(c, 0)), cstr(arg(c, 1)));
+    log!(
+        "CreateProcessA {:?} {:?}: not started",
+        cstr(arg(c, 0)),
+        cstr(arg(c, 1))
+    );
     set_last_error(ERROR_FILE_NOT_FOUND);
     0
 }
@@ -2213,6 +2627,30 @@ pub const IMPORTS: &[Import] = &[
     ("GetTempFileNameA", 4, get_temp_file_name),
     ("CreateProcessA", 10, create_process),
     ("GetProfileIntA", 3, get_profile_int),
+    ("GetPrivateProfileIntA", 4, get_private_profile_int),
+    ("GetPrivateProfileStringA", 6, get_private_profile_string),
+    (
+        "WritePrivateProfileStringA",
+        4,
+        write_private_profile_string,
+    ),
+    ("GetWindowsDirectoryA", 2, get_windows_directory),
+    ("VirtualQuery", 3, virtual_query),
+    ("GetExitCodeProcess", 2, get_exit_code_process),
+    ("GetModuleFileNameW", 3, get_module_file_name_w),
+    ("CreateSemaphoreA", 4, create_semaphore),
+    ("ReleaseSemaphore", 3, release_semaphore),
+    ("SetPriorityClass", 2, ret1),
+    // serial ports (a link cable): there are none, CreateFileA("COM1") fails before these
+    ("SetupComm", 3, ret0),
+    ("GetCommState", 2, ret0),
+    ("SetCommState", 2, ret0),
+    ("SetCommTimeouts", 2, ret0),
+    ("GetCommProperties", 2, ret0),
+    ("PurgeComm", 2, ret0),
+    ("ClearCommBreak", 1, ret0),
+    ("ClearCommError", 3, ret0),
+    ("GetOverlappedResult", 4, ret0),
     ("LoadModule", 2, load_module),
     ("WriteConsoleA", 5, write_console),
     ("GetConsoleMode", 2, no_console),
@@ -2268,7 +2706,10 @@ mod tests {
         assert!(inside(&game, &game.join("a").join("b").join("c.txt")));
         // never above the game folder
         assert!(!inside(&game, &root.join("x.txt")));
-        assert!(!inside(&game, &game.join("Missing").join("..").join("..").join("x.txt")));
+        assert!(!inside(
+            &game,
+            &game.join("Missing").join("..").join("..").join("x.txt")
+        ));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

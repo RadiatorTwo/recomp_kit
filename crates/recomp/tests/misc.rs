@@ -227,9 +227,17 @@ fn misc() {
     m.wr32(SCRATCH + 4, 0x0023);
     for x in [0u32, 7, 10, 99, 0xab, 0xff, 0x1234_56c8] {
         let cpu = g.call(7, &[SCRATCH, x]);
-        assert_eq!((cpu.r[ECX], cpu.r[EDX]), (0x1234_5678, 0x1234_5678), "les, lds");
+        assert_eq!(
+            (cpu.r[ECX], cpu.r[EDX]),
+            (0x1234_5678, 0x1234_5678),
+            "les, lds"
+        );
         let lo = x & 0xff;
-        assert_eq!(cpu.r[EAX], x & !0xffff | (lo / 10) << 8 | lo % 10, "aam {x:#x}");
+        assert_eq!(
+            cpu.r[EAX],
+            x & !0xffff | (lo / 10) << 8 | lo % 10,
+            "aam {x:#x}"
+        );
         assert_eq!(cpu.r[EBX], (lo % 10 == 0) as u32, "aam ZF {x:#x}");
     }
 }

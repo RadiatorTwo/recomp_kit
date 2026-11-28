@@ -835,7 +835,11 @@ fn create_palette(c: &mut Cpu) -> u32 {
 /// SelectPalette(dc, palette, background): the one selected before.
 fn select_palette(c: &mut Cpu) -> u32 {
     let (dc, pal) = (arg(c, 0), arg(c, 1));
-    SELECTED.lock().unwrap().insert(dc, pal).unwrap_or(DEFAULT_PALETTE)
+    SELECTED
+        .lock()
+        .unwrap()
+        .insert(dc, pal)
+        .unwrap_or(DEFAULT_PALETTE)
 }
 
 /// DeleteObject of a palette.
@@ -848,10 +852,50 @@ fn delete_palette(h: u32) -> bool {
 /// colours from the DIB's table, or with DIB_PAL_COLORS from the palette selected into the
 /// DC). Other DCs are not drawn. Gives the lines drawn.
 fn stretch_dibits(c: &mut Cpu) -> u32 {
-    let a: Vec<i32> = (0..9).map(|k| arg(c, k) as i32).collect();
-    let (dc, bits, bmi, usage) = (a[0] as u32, arg(c, 9), arg(c, 10), arg(c, 11));
+    let r: Vec<i32> = (1..9).map(|k| arg(c, k) as i32).collect();
+    draw_dib(
+        arg(c, 0),
+        r.try_into().unwrap(),
+        arg(c, 9),
+        arg(c, 10),
+        arg(c, 11),
+    )
+}
+
+/// SetDIBitsToDevice(dc, x, y, w, h, source x, y, first scan line, lines, bits, BITMAPINFO*,
+/// usage): StretchDIBits at the same size. Only whole images (first line 0, all lines);
+/// gives the lines drawn.
+fn set_dibits_to_device(c: &mut Cpu) -> u32 {
+    let (dc, start, lines, bits, bmi, usage) = (
+        arg(c, 0),
+        arg(c, 7),
+        arg(c, 8),
+        arg(c, 9),
+        arg(c, 10),
+        arg(c, 11),
+    );
+    let rows = (mem().rd32(bmi + 8) as i32).unsigned_abs();
+    if start != 0 || lines != rows {
+        log!("warn: SetDIBitsToDevice lines {start}+{lines} of {rows}: not drawn");
+        return 0;
+    }
+    let (x, y, w, h, xs, ys) = (
+        arg(c, 1) as i32,
+        arg(c, 2) as i32,
+        arg(c, 3) as i32,
+        arg(c, 4) as i32,
+        arg(c, 5) as i32,
+        arg(c, 6) as i32,
+    );
+    draw_dib(dc, [x, y, w, h, xs, ys, w, h], bits, bmi, usage);
+    lines
+}
+
+/// A DIB's rectangle `r` (destination x, y, w, h, source x, y, w, h) into a DirectDraw
+/// surface's device context; gives the source rows.
+fn draw_dib(dc: u32, r: [i32; 8], bits: u32, bmi: u32, usage: u32) -> u32 {
     let Some((pixels, sw, sh, pitch, sbpp)) = super::ddraw::surface_of_dc(dc) else {
-        return a[8].unsigned_abs();
+        return r[7].unsigned_abs();
     };
     let m = mem();
     let (head, w, h, bpp) = (
@@ -869,7 +913,12 @@ fn stretch_dibits(c: &mut Cpu) -> u32 {
         Vec::new()
     } else if usage == 1 {
         let pals = PALETTES.lock().unwrap();
-        let sel = SELECTED.lock().unwrap().get(&dc).copied().unwrap_or(DEFAULT_PALETTE);
+        let sel = SELECTED
+            .lock()
+            .unwrap()
+            .get(&dc)
+            .copied()
+            .unwrap_or(DEFAULT_PALETTE);
         let pal = pals.get(&sel);
         (0..used)
             .map(|k| {
@@ -878,11 +927,13 @@ fn stretch_dibits(c: &mut Cpu) -> u32 {
             })
             .collect()
     } else {
-        (0..used).map(|k| m.rd32(table + 4 * k) & 0xff_ffff).collect()
+        (0..used)
+            .map(|k| m.rd32(table + 4 * k) & 0xff_ffff)
+            .collect()
     };
     let stride = ((w as u32 * bpp + 31) / 32) * 4;
     let (rows, bottom_up) = (h.unsigned_abs() as i32, h > 0);
-    let (xd, yd, wd, hd, xs, ys, ws, hs) = (a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+    let [xd, yd, wd, hd, xs, ys, ws, hs] = r;
     if wd == 0 || hd == 0 || ws == 0 || hs == 0 {
         return 0;
     }
@@ -895,7 +946,10 @@ fn stretch_dibits(c: &mut Cpu) -> u32 {
         let row = if bottom_up { rows - 1 - sy } else { sy } as u32;
         let p = bits + row * stride;
         match bpp {
-            8 => colours.get(m.rd8(p + sx as u32) as usize).copied().unwrap_or(0),
+            8 => colours
+                .get(m.rd8(p + sx as u32) as usize)
+                .copied()
+                .unwrap_or(0),
             4 => {
                 let b = m.rd8(p + sx as u32 / 2);
                 let i = if sx % 2 == 0 { b >> 4 } else { b & 15 };
@@ -920,7 +974,11 @@ fn stretch_dibits(c: &mut Cpu) -> u32 {
             continue;
         }
         let sy = top + (dy as i64 * hs.abs() as i64 / hd.abs() as i64) as i32;
-        let sy = if hs < 0 { top + hs.abs() - 1 - (sy - top) } else { sy };
+        let sy = if hs < 0 {
+            top + hs.abs() - 1 - (sy - top)
+        } else {
+            sy
+        };
         for dx in 0..wd.abs() {
             let tx = xd + if wd > 0 { dx } else { wd.abs() - 1 - dx };
             if tx < 0 || tx >= sw as i32 {
@@ -954,7 +1012,11 @@ fn set_stretch_blt_mode(_: &mut Cpu) -> u32 {
 
 /// CreateCompatibleBitmap(dc, w, h): not drawn into yet.
 fn create_compatible_bitmap(c: &mut Cpu) -> u32 {
-    log!("warn: CreateCompatibleBitmap {}x{}: not drawn", arg(c, 1), arg(c, 2));
+    log!(
+        "warn: CreateCompatibleBitmap {}x{}: not drawn",
+        arg(c, 1),
+        arg(c, 2)
+    );
     0
 }
 
@@ -1008,6 +1070,7 @@ pub const IMPORTS: &[Import] = &[
     ("StretchBlt", 11, ret1),
     ("PatBlt", 6, pat_blt),
     ("StretchDIBits", 13, stretch_dibits),
+    ("SetDIBitsToDevice", 12, set_dibits_to_device),
     ("SetBkColor", 2, set_bk_color),
     ("SetBkMode", 2, set_bk_mode),
     ("SetTextColor", 2, set_text_color),

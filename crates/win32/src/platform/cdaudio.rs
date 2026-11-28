@@ -27,6 +27,9 @@ const MCI_SEEK: u32 = 0x807;
 const MCI_STOP: u32 = 0x808;
 const MCI_PAUSE: u32 = 0x809;
 const MCI_SET: u32 = 0x80d;
+const MCI_SYSINFO: u32 = 0x810;
+const MCI_SYSINFO_QUANTITY: u32 = 0x100;
+const MCI_SYSINFO_NAME: u32 = 0x400;
 const MCI_STATUS: u32 = 0x814;
 const MCI_RESUME: u32 = 0x855;
 
@@ -80,16 +83,24 @@ fn tracks() -> Option<&'static [Track]> {
 
 /// The first cue sheet in `dir` or below it, at most `depth` folders down.
 fn find_cue(dir: &Path, depth: u32) -> Option<PathBuf> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     paths.sort();
-    let cue = |p: &&PathBuf| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue"));
+    let cue =
+        |p: &&PathBuf| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue"));
     if let Some(p) = paths.iter().find(cue) {
         return Some(p.clone());
     }
     if depth == 0 {
         return None;
     }
-    paths.iter().filter(|p| p.is_dir()).find_map(|p| find_cue(p, depth - 1))
+    paths
+        .iter()
+        .filter(|p| p.is_dir())
+        .find_map(|p| find_cue(p, depth - 1))
 }
 
 /// Read a cue sheet: FILE "name" BINARY, TRACK nn AUDIO|MODE1/2352, INDEX 01 mm:ss:ff. A track
@@ -388,6 +399,12 @@ pub fn mci_send_command(c: &mut Cpu) -> u32 {
             };
             m.wr32(p + 4, v);
         }
+        // MCI_SYSINFO_PARMS: callback, return buffer, its size, number, device type: one CD
+        // drive ("cdaudio")
+        MCI_SYSINFO if flags & MCI_SYSINFO_QUANTITY != 0 => m.wr32(m.rd32(p + 4), 1),
+        MCI_SYSINFO if flags & MCI_SYSINFO_NAME != 0 => {
+            super::put_cstr(m.rd32(p + 4), "cdaudio", m.rd32(p + 8));
+        }
         _ => {
             log!("warn: MCI message {msg:#x} (flags {flags:#x}) not supported");
             return MCIERR_UNRECOGNIZED_COMMAND;
@@ -476,7 +493,8 @@ fn volume() -> u32 {
 fn put_str(p: u32, max: u32, s: &str) {
     let m = mem();
     m.slice(p, max as usize).fill(0);
-    m.slice(p, s.len().min(max as usize - 1)).copy_from_slice(&s.as_bytes()[..s.len().min(max as usize - 1)]);
+    m.slice(p, s.len().min(max as usize - 1))
+        .copy_from_slice(&s.as_bytes()[..s.len().min(max as usize - 1)]);
 }
 
 pub fn mixer_get_num_devs(_: &mut Cpu) -> u32 {
@@ -568,7 +586,11 @@ pub fn mixer_set_control_details(c: &mut Cpu) -> u32 {
     let p = arg(c, 1);
     let m = mem();
     let (n, values) = (m.rd32(p + 8).clamp(1, 2), m.rd32(p + 0x14));
-    let v = ((0..n).map(|k| m.rd32(values + 4 * k).min(0xffff)).sum::<u32>() / n).min(0xffff);
+    let v = ((0..n)
+        .map(|k| m.rd32(values + 4 * k).min(0xffff))
+        .sum::<u32>()
+        / n)
+        .min(0xffff);
     VOLUME.store(v, std::sync::atomic::Ordering::Relaxed);
     if super::trace_api() {
         log!("CD volume {v:#x}");

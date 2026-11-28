@@ -30,6 +30,12 @@ White. Most apply to any game of that time. Add new ones here.
   as Windows preempts), else after the slice, then politely (behind all waiters: no
   starvation). SuspendThread stops a thread at its next loop head or before guest code after
   an import, never in host code (it would hold our locks).
+- TerminateThread must end the thread, not be ignored: POD's shutdown kills its game thread
+  (sleeping in a `Sleep(5000)` meant for that) and goes on. A thread still alive took a lock
+  back and the shutdown hung now and then. It stops where a suspension would stop it, and in
+  a wait it takes nothing (a semaphore taken there stayed with the dead thread); its mutexes
+  are abandoned (WAIT_ABANDONED), its handle is signalled. Hangs that come only sometimes at
+  closing: `<PREFIX>_WATCH=1` shows each thread's last import and what it waits for.
 - Loop heads must not call into the host while nothing can change: with a lower thread
   waiting, `rt_yield` ran at every loop head (4.5 million calls a second, ~3% of the game
   thread). The holder clears `POLL` while its slice lasts or it holds the turn; waiters wait
@@ -244,7 +250,9 @@ White. Most apply to any game of that time. Add new ones here.
 - Scripted runs (`<PREFIX>_INPUT`) never catch the cursor: the window takes the focus and would
   lock the mouse of whoever sits at the computer while the script runs.
 - Glide textures: s and t go 0..256 over the longer side for every texture size (scale by
-  size / 256); a tmu's oow may be 0 (use the vertex's, also for the texture rectangle); small
+  size / 256); a tmu's oow counts only after grHints(GR_HINT_STWHINT, W_DIFF_TMU0): take the
+  vertex's (POD leaves garbage in the tmu's: HUD panels one texel, the track vanishing in
+  curves), the tmu's only when the vertex's is 0 (Recoil), also for the texture rectangle; small
   textures repeat over a primitive (wrap inside the texture, its layer is larger). A game may
   download hundreds of small textures at once (Recoil 621 at a mission's start): the layer
   array grows. Never glGenerateMipmap a large array per download: hundreds of them at a
@@ -275,6 +283,24 @@ White. Most apply to any game of that time. Add new ones here.
   device in two places in turn (Recoil: one returns a pressed key to skip a video, one fills
   its key table) lost about every second press. Fetch input in the message loop; a DirectInput
   read fetches only when the loop has not run for 20 ms (`user32::poll_input`).
+- DirectInput's SetEventNotification: set the event at every new input of the device. POD's
+  message loop waits for it in MsgWaitForMultipleObjects and only then reads the keyboard
+  (GetDeviceData): without it, Escape (pause menu) and menu keys did nothing.
+- A game may check that a codec is installed before it plays a video: POD reads SYSTEM.INI
+  [Drivers32] VIDC.IV41 and looks for ir41_32.dll in the system folder (FindFirstFileA),
+  else shows a "no Indeo" picture for 10 s and no videos. kernel32 answers both for the
+  codecs `avi.rs` decodes (`avi::codec_driver`, `avi::is_codec_dll`).
+- AVIStreamGetFrame with no wanted format: a packed DIB (header, then 24-bit pixels bottom row
+  first); inter frames need every frame before, so a getter decodes from the last frame it
+  gave (back: from the start). Video sound may come as MS ADPCM straight to waveOut (POD,
+  CALLBACK_WINDOW, polling WHDR_DONE): Windows' ACM decodes it there, we do in `adpcm.rs`.
+  Check decoders against FFmpeg (the `indeo` and `adpcm_like_ffmpeg` tests): bit-exact.
+- Messages posted to a thread (PostThreadMessageA, waveOut's CALLBACK_THREAD) go only to that
+  thread, the windows' messages only to the thread that made the first window: POD's sound
+  thread waits in GetMessageA for MM_WOM_DONE and must not take the game's input.
+- .ini files (GetPrivateProfileStringA and the rest): a bare name is in the Windows folder
+  (GetWindowsDirectoryA, below the game folder); writing only inside the game folder. A path
+  in the installed game's folder (an .ini's "Directory=") is the game folder (`host_path`).
 
 ## Discovery
 
@@ -302,9 +328,18 @@ White. Most apply to any game of that time. Add new ones here.
   long as it is that simple.
 - Watcom's runtime uses `call next; <table>; next: pop edi; ret` for a table's address: the
   bytes after the call are data and decode as garbage. Hook the function (edi = the table).
+- Watcom (POD): a function's jump table lies in front of its code (`past_own_table`); the
+  linker keeps unused library functions nothing calls (taken from where the code before
+  them ends, past the filler, `gap_starts`); functions share tails that are called on their
+  own (an operand naming an instruction start becomes an entry); operands go before data
+  words (surer). `ret n` with n not a multiple of 4 marks data decoded as code.
 
 ## Game logic and frame rate
 
+- A game that swaps without waiting (grBufferSwap(0)) and measures its time step may still
+  clamp the step from below (POD: at least 10.8 ms, ~93 fps): far above that rate the game ran
+  several times too fast (race clock, cars). Pace the pictures below that rate
+  (`GlideExt::before_shown`), look for such clamps where the clock is read.
 - Never shorten a game's logic frame to raise the frame rate: logic written as
   `(rate * ticks) >> 8` breaks (hits, effects, hovering). Draw extra pictures between logic
   frames with interpolated positions instead (`platform::tween`, Future Cop's `fps.rs`,

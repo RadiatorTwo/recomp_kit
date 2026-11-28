@@ -88,6 +88,11 @@ impl Pad {
     pub fn buttons(&self) -> u32 {
         self.buttons
     }
+
+    /// Start held.
+    pub fn start(&self) -> bool {
+        self.start
+    }
 }
 
 /// A connected pad: its state, the buttons pressed since the game last read it (a short press
@@ -165,8 +170,16 @@ fn trigger_value(pad: usize, left: bool, v: f32) -> f32 {
 /// Our button for a gilrs event of `pad` that presses one.
 fn pressed_by(pad: usize, e: &gilrs::EventType) -> Option<u32> {
     match *e {
-        gilrs::EventType::ButtonChanged(Button::RightTrigger2, v, _) if trigger_down(pad, false, v) => Some(0),
-        gilrs::EventType::ButtonChanged(Button::LeftTrigger2, v, _) if trigger_down(pad, true, v) => Some(1),
+        gilrs::EventType::ButtonChanged(Button::RightTrigger2, v, _)
+            if trigger_down(pad, false, v) =>
+        {
+            Some(0)
+        }
+        gilrs::EventType::ButtonChanged(Button::LeftTrigger2, v, _)
+            if trigger_down(pad, true, v) =>
+        {
+            Some(1)
+        }
         gilrs::EventType::ButtonPressed(b, _) => BUTTONS
             .iter()
             .position(|&x| x == b)
@@ -177,8 +190,14 @@ fn pressed_by(pad: usize, e: &gilrs::EventType) -> Option<u32> {
 
 fn read(g: &gilrs::Gamepad) -> Pad {
     let id: usize = g.id().into();
-    let trigger = |b, left| g.button_data(b).map_or(0.0, |d| trigger_value(id, left, d.value()));
-    let triggers = [trigger(Button::RightTrigger2, false), trigger(Button::LeftTrigger2, true)];
+    let trigger = |b, left| {
+        g.button_data(b)
+            .map_or(0.0, |d| trigger_value(id, left, d.value()))
+    };
+    let triggers = [
+        trigger(Button::RightTrigger2, false),
+        trigger(Button::LeftTrigger2, true),
+    ];
     let mut buttons = (triggers[0] > 0.3) as u32 | ((triggers[1] > 0.3) as u32) << 1;
     for (b, n) in BUTTONS.into_iter().zip(BUTTON_NUMBERS) {
         buttons |= (g.is_pressed(b) as u32) << n;
@@ -193,6 +212,58 @@ fn read(g: &gilrs::Gamepad) -> Pad {
         triggers,
         buttons,
         start: g.is_pressed(Button::Start),
+    }
+}
+
+/// True the first time `key` is asked (what the log tells once).
+fn once(key: String) -> bool {
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap();
+    !seen.contains(&key) && {
+        seen.push(key);
+        true
+    }
+}
+
+/// Into the log once per pad (always: for reports of pads that do not work): its name, how
+/// gilrs maps it and what its triggers are (analog buttons, which we read, or axes).
+fn describe(id: usize, p: &gilrs::Gamepad) {
+    let code = |c: Option<gilrs::ev::Code>| c.map_or("none".to_string(), |c| c.to_string());
+    let hex = |v: Option<u16>| v.map_or("?".to_string(), |v| format!("{v:04x}"));
+    log!(
+        "pad {id}: {} (system: {}, vendor {} product {}, mapping {:?}): RT {}, LT {}, axes LeftZ {}, RightZ {}",
+        p.name(),
+        p.os_name(),
+        hex(p.vendor_id()),
+        hex(p.product_id()),
+        p.mapping_source(),
+        code(p.button_code(Button::RightTrigger2)),
+        code(p.button_code(Button::LeftTrigger2)),
+        code(p.axis_code(Axis::LeftZ)),
+        code(p.axis_code(Axis::RightZ)),
+    );
+}
+
+/// Into the log the first time a pad's trigger moves and each input gilrs does not know (a
+/// trigger that is no analog button shows here).
+fn log_event(id: usize, e: &gilrs::EventType) {
+    use gilrs::EventType::{AxisChanged, ButtonChanged};
+    match *e {
+        ButtonChanged(b @ (Button::RightTrigger2 | Button::LeftTrigger2), v, _)
+            if v > 0.1 && once(format!("{id} {b:?}")) =>
+        {
+            log!("pad {id}: {b:?} moves (analog, {v:.2})")
+        }
+        AxisChanged(a @ (Axis::LeftZ | Axis::RightZ), v, c) if once(format!("{id} {a:?}")) => {
+            log!("pad {id}: axis {a:?} ({c}) moves ({v:.2}): not read")
+        }
+        AxisChanged(Axis::Unknown, v, c) if once(format!("{id} axis {c}")) => {
+            log!("pad {id}: unknown axis {c} moves ({v:.2}): not read")
+        }
+        ButtonChanged(Button::Unknown, v, c) if once(format!("{id} button {c}")) => {
+            log!("pad {id}: unknown button {c} ({v:.2}): not read")
+        }
+        _ => {}
     }
 }
 
@@ -250,6 +321,7 @@ fn update() {
                     pad_log!("disconnected: {}", g.gamepad(e.id).name())
                 }
                 ref ev => {
+                    log_event(e.id.into(), ev);
                     if let Some(b) = pressed_by(e.id.into(), ev) {
                         pressed.push((e.id.into(), 1 << b));
                     }
@@ -258,6 +330,9 @@ fn update() {
         }
         now.extend(g.gamepads().map(|(id, p)| {
             let id: usize = id.into();
+            if once(format!("pad {id}")) {
+                describe(id, &p);
+            }
             let pad = read(&p);
             let new = pressed.iter().filter(|e| e.0 == id).fold(0, |a, e| a | e.1);
             Entry {
@@ -725,6 +800,8 @@ struct KmState {
     /// key to skip a video, one feeds the game; a shared buffer gave the key to either)
     events: std::collections::BTreeMap<u32, (usize, std::collections::VecDeque<(u32, u32, u32)>)>,
     sequence: u32,
+    /// SetEventNotification: per device object its kind and the event set at each new input
+    notify: std::collections::BTreeMap<u32, (usize, u32)>,
 }
 
 static KM: Mutex<KmState> = Mutex::new(KmState {
@@ -735,6 +812,7 @@ static KM: Mutex<KmState> = Mutex::new(KmState {
     buttons: [0; 4],
     events: std::collections::BTreeMap::new(),
     sequence: 0,
+    notify: std::collections::BTreeMap::new(),
 });
 
 /// Room in each device's buffer (more events than that are dropped, oldest first).
@@ -748,6 +826,26 @@ fn km_push(s: &mut KmState, kind: usize, ofs: u32, data: u32) {
         }
         q.push_back((ofs, data, time));
     }
+    for &(k, h) in s.notify.values() {
+        if k == kind {
+            super::kernel32::set_event_state(h, true);
+        }
+    }
+}
+
+/// SetEventNotification(event): the event is set whenever the device gets new input (0: none).
+/// POD's message loop waits for it (MsgWaitForMultipleObjects) and only then reads the keyboard
+/// (GetDeviceData): never set, Escape in a race did nothing.
+fn km_set_event_notification(c: &mut Cpu) -> u32 {
+    let (d, h) = (arg(c, 0), arg(c, 1));
+    let kind = km_kind(d);
+    let mut s = KM.lock().unwrap();
+    if h == 0 {
+        s.notify.remove(&d);
+    } else {
+        s.notify.insert(d, (kind, h));
+    }
+    DI_OK
 }
 
 /// The DirectInput key code (DIK) of a Windows virtual key and its scan code: the scan code,
@@ -1056,7 +1154,11 @@ static KM_DEVICE: &[Import] = &[
     ("IDirectInputDevice2A::GetDeviceState", 3, km_device_state),
     ("IDirectInputDevice2A::GetDeviceData", 5, km_device_data),
     ("IDirectInputDevice2A::SetDataFormat", 2, ok),
-    ("IDirectInputDevice2A::SetEventNotification", 2, ok),
+    (
+        "IDirectInputDevice2A::SetEventNotification",
+        2,
+        km_set_event_notification,
+    ),
     ("IDirectInputDevice2A::SetCooperativeLevel", 3, ok),
     ("IDirectInputDevice2A::GetObjectInfo", 4, not_impl),
     ("IDirectInputDevice2A::GetDeviceInfo", 2, not_impl),
