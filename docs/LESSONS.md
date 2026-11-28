@@ -258,6 +258,10 @@ White. Most apply to any game of that time. Add new ones here.
   array grows. Never glGenerateMipmap a large array per download: hundreds of them at a
   mission's start took the NVIDIA driver down ("Unable to recover from a kernel exception",
   exit 0xC0000409, in the Application event log); mipmaps per texture on the CPU.
+- The Voodoo's TMU memory outlives grSstWinClose / grSstWinOpen: POD downloads its cars'
+  textures, opens the screen again and draws with them (white cars while the textures went
+  with the old screen). A texture source with no texture downloaded there: log grTexSource's
+  addresses against the downloads.
 - Everything packed into a vertex for the shader needs bits for its largest value: the layer
   had 8 bits, and once the array grew past 256 layers the textures loaded last (Recoil's
   vehicles) read a wrong layer and came out black. Glide's clamp stops at the texture's edge,
@@ -295,6 +299,10 @@ White. Most apply to any game of that time. Add new ones here.
   gave (back: from the start). Video sound may come as MS ADPCM straight to waveOut (POD,
   CALLBACK_WINDOW, polling WHDR_DONE): Windows' ACM decodes it there, we do in `adpcm.rs`.
   Check decoders against FFmpeg (the `indeo` and `adpcm_like_ffmpeg` tests): bit-exact.
+  But FFmpeg is not always right: its Indeo 4 shows B-frame groups in stream order (I+P1 B B
+  P2 B B ... shown I B B P2 B B ... P1), so POD's intro jumped back and forth every third
+  frame after ~49 s while matching FFmpeg exactly. Also look for jumps between pictures (a
+  frame much further from both neighbours than they are from each other).
 - Messages posted to a thread (PostThreadMessageA, waveOut's CALLBACK_THREAD) go only to that
   thread, the windows' messages only to the thread that made the first window: POD's sound
   thread waits in GetMessageA for MM_WOM_DONE and must not take the game's input.
