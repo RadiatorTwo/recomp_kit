@@ -72,6 +72,9 @@ impl LogicClock {
     /// not change). A swap shown before the frame is due still gets a picture: given the new
     /// frame, it showed the game earlier than `alpha` can (cut to 0), and the steps were uneven
     /// (Recoil at 120 Hz: 1.80 and 1.54 degrees a picture alternating, 1.67 now).
+    ///
+    /// The check is the pending swap's time: a `picture` that swaps first and draws after is
+    /// shown a swap later, possibly after the frame is due (GUIDE 8b, point 16).
     pub fn frame(
         &self,
         mut picture: impl FnMut(),

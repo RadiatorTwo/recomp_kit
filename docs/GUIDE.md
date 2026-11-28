@@ -338,6 +338,22 @@ and the hook's autopilot never took a step (`256 / 0x114 = 0`). Instead
     `Pacer::pace_on` with `window::vblank()` (the compositor's times) puts every picture in the
     middle between two refreshes. The frame rate is a whole fraction of the refresh rate, at
     most what the game reliably manages.
+15. **Never a time step shorter than the game was made for.** Giving the game the real time
+    since the last picture as its step (whole milliseconds at 900 fps) keeps its clock right
+    but not its logic: POD's fixed-point physics stopped the computer's cars and made every
+    touch a heavy crash at steps of 1 to 4 ms (collision speeds are distances divided by the
+    step). Find the smallest step the original allowed (POD clamps to 700/65 ms) and make it
+    the logic's frame; a picture rate below it gets a logic frame per picture instead.
+16. **Loops that take the time after the logic, pictures that swap first.** If the loop
+    reads its clock after the logic (POD: logic, time step, HUD, swap, clear, scene), the
+    pictures in `LogicClock::frame` are drawn with the next frame's logic already in memory.
+    And a picture that swaps first (shows the one before) is shown itself a swap later than
+    `Pacer::next_shown` at the check in `frame`: it can land after the next frame is due
+    (alpha cut to 256, the race stood still for a picture, 144 pictures a second came out as
+    90 with jumps). Measure alpha against the shown time yourself, up to 512, and above 256
+    interpolate from the newest noted frame towards the memory's values (rust_pod_gold
+    `frames::alpha`, `pictures::draw`). Also check that a picture really swaps: one that
+    only draws over the back buffer is never shown, and a picture log looks perfect anyway.
 
 What the faults look like: streaks (something is not drawn in pictures in between and the game
 does not clear the screen), fans (a matrix mixed element by element), missing sounds (changes
