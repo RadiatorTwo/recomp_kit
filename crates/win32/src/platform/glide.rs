@@ -329,6 +329,19 @@ struct Glide {
 /// its own context sharing the window's (`window::with_gl`).
 static GLIDE: Mutex<Option<Glide>> = Mutex::new(None);
 
+/// TMU memory: the textures downloaded and the palette. The Voodoo keeps them through
+/// grSstWinClose and grSstWinOpen; POD downloads its cars' textures, opens the screen again
+/// and draws with them (the cars were white).
+struct Tmu {
+    textures: BTreeMap<u32, Texture>,
+    downloads: u64,
+    palette: Vec<u32>,
+    palette_stamp: u64,
+}
+
+/// The TMU memory between grSstWinClose and the next grSstWinOpen.
+static TMU: Mutex<Option<Tmu>> = Mutex::new(None);
+
 // GL names only (numbers); they are used with a context current on the calling thread
 unsafe impl Send for Glide {}
 
@@ -2275,6 +2288,34 @@ impl Glide {
 
     /// Twice the layers (all textures in use, TMU memory not full): new arrays, every texture
     /// uploaded again from its staged texels at its next draw.
+    /// Its TMU memory, taken out (the GL objects of the textures go with the context).
+    fn take_tmu(&mut self) -> Tmu {
+        Tmu {
+            textures: std::mem::take(&mut self.textures),
+            downloads: self.downloads,
+            palette: std::mem::take(&mut self.palette),
+            palette_stamp: self.palette_stamp,
+        }
+    }
+
+    /// The TMU memory of the screen before: its textures go up again when next drawn with.
+    fn restore_tmu(&mut self, gl: &glow::Context, tmu: Tmu) {
+        let used = tmu.textures.values().map(|t| t.layer + 1).max().unwrap_or(0);
+        self.textures = tmu.textures;
+        while self.layers < used.min(self.max_layers) {
+            self.grow(gl);
+        }
+        self.textures.retain(|_, t| t.layer < self.layers);
+        for t in self.textures.values_mut() {
+            t.pending = Some((0, t.h - 1));
+            // the replacements' array is new: found again at the next download
+            t.hd = None;
+        }
+        self.downloads = tmu.downloads;
+        self.palette = tmu.palette;
+        self.palette_stamp = tmu.palette_stamp;
+    }
+
     fn grow(&mut self, gl: &glow::Context) {
         self.flush(gl);
         let n = (self.layers * 2).min(self.max_layers);
@@ -2492,13 +2533,24 @@ fn sst_win_open(c: &mut Cpu) -> u32 {
         }
         g
     });
+    let mut glide = GLIDE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(g) = &mut g {
         let (ww, wh) = super::display::render_size();
         let a = aspect(Some(ww as f32 / wh.max(1) as f32));
-        super::window::with_gl(|gl| g.resize(gl, a, wh));
+        // opened again without grSstWinClose: the old screen's TMU memory
+        let tmu = match glide.as_mut() {
+            Some(old) => Some(old.take_tmu()),
+            None => TMU.lock().unwrap_or_else(|e| e.into_inner()).take(),
+        };
+        super::window::with_gl(|gl| {
+            g.resize(gl, a, wh);
+            if let Some(tmu) = tmu {
+                g.restore_tmu(gl, tmu);
+            }
+        });
     }
     let ok = g.is_some();
-    *GLIDE.lock().unwrap_or_else(|e| e.into_inner()) = g;
+    *glide = g;
     ok as u32
 }
 
@@ -2526,6 +2578,7 @@ fn sst_win_close(_: &mut Cpu) -> u32 {
         }
         gl.delete_texture(g.array);
         gl.delete_texture(g.alpha);
+        *TMU.lock().unwrap_or_else(|e| e.into_inner()) = Some(g.take_tmu());
     });
     *GLIDE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     aspect(None);
