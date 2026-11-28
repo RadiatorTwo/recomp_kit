@@ -227,6 +227,7 @@ pub fn pump(wait: Duration) {
                 repeat: false,
             });
         }
+        pad_keys(&mut h.app.input);
         let step = super::menupad::step(&mut h.app.input);
         h.app.pad_focus = step.focus;
         if let (Some(o), Some(gl)) = (step.overlay, &mut h.app.gl) {
@@ -237,6 +238,54 @@ pub fn pump(wait: Duration) {
         }
         h.app.catch_cursor();
     });
+}
+
+/// The first pad's buttons as keys while the game asks for them (`Game::pad_keys`: its menus
+/// that know the keyboard); the left stick counts as the D-pad. A key goes down with its button
+/// and up with it, or when the game stops asking.
+fn pad_keys(input: &mut VecDeque<Input>) {
+    static HELD: Mutex<Vec<KeyCode>> = Mutex::new(Vec::new());
+    let map = crate::game::game().pad_keys();
+    let mut held = HELD.lock().unwrap();
+    if map.is_empty() && held.is_empty() {
+        return;
+    }
+    let p = super::dinput::current_pad(0);
+    let mut b = p.buttons();
+    // our D-pad buttons (`dinput::CONTROLS`): Up 11, Down 12, Left 13, Right 14
+    for (on, bit) in [
+        (p.stick[1] < -0.5, 11),
+        (p.stick[1] > 0.5, 12),
+        (p.stick[0] < -0.5, 13),
+        (p.stick[0] > 0.5, 14),
+    ] {
+        b |= (on as u32) << bit;
+    }
+    let mut want: Vec<KeyCode> = Vec::new();
+    for &(bit, name) in map {
+        match key_by_name(name) {
+            Some(k) if b >> bit & 1 != 0 && !want.contains(&k) => want.push(k),
+            None => log!("warn: Game::pad_keys: no key {name}"),
+            _ => {}
+        }
+    }
+    let mut push = |key: KeyCode, down: bool| {
+        if let Some((vk, scan)) = vk_of(key) {
+            input.push_back(Input::Key {
+                vk,
+                scan,
+                down,
+                repeat: false,
+            });
+        }
+    };
+    for &k in held.iter().filter(|k| !want.contains(k)) {
+        push(k, false);
+    }
+    for &k in want.iter().filter(|k| !held.contains(k)) {
+        push(k, true);
+    }
+    *held = want;
 }
 
 /// <PREFIX>_INPUT="9000:click@484,303 12000:Enter 15000:Up*3000": input at fixed times (ms

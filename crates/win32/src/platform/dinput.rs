@@ -768,6 +768,118 @@ pub fn player_pad(p: u32) -> Option<Pad> {
 
 pub const IMPORTS: &[Import] = &[("DirectInputCreateA", 4, direct_input_create)];
 
+// ---- winmm joysticks ------------------------------------------------------------------------------
+// joyGetDevCapsA / joyGetPosEx: pad n is joystick n (with one pad there is no joystick 1).
+// Axes 0...65535 (centre 32767), buttons A B X Y LB RB Back Start L3 R3 (1...10), the D-pad
+// as the point of view hat. Which value goes on which axis: `Game::joystick_axes`.
+
+const JOYERR_PARMS: u32 = 165;
+const JOYERR_UNPLUGGED: u32 = 167;
+const JOY_POVCENTERED: u32 = 0xffff;
+/// the winmm buttons in order, as our button numbers (`CONTROLS`); Start is `Pad::start`
+const JOY_BUTTONS: [u32; 10] = [3, 2, 4, 5, 6, 7, 8, u32::MAX, 10, 9];
+
+/// The default axes for joyGetPosEx (X Y Z R U V, -1...1, 0 the centre): the left stick on
+/// X and Y, the triggers on Z (RT towards +, LT towards -, as Windows reports an Xbox pad),
+/// the right stick on R and U.
+pub fn joystick_axes(p: &Pad) -> [f32; 6] {
+    [
+        p.stick[0],
+        p.stick[1],
+        p.triggers[0] - p.triggers[1],
+        p.stick[2],
+        p.stick[3],
+        0.0,
+    ]
+}
+
+/// Joystick n's pad, None when there is no pad n.
+fn joystick_pad(n: u32) -> Option<Pad> {
+    if GILRS.with(|g| g.borrow().is_some()) {
+        update();
+    }
+    PADS.lock().unwrap().get(n as usize).map(|e| e.pad)
+}
+
+/// joyGetDevCapsA(id, JOYCAPSA*, size)
+fn joy_get_dev_caps(c: &mut Cpu) -> u32 {
+    let (id, p, size) = (arg(c, 0), arg(c, 1), arg(c, 2));
+    if p == 0 || size < 0x194 {
+        return JOYERR_PARMS;
+    }
+    // the window's thread reads the pads (a pump from the game's thread stopped the window)
+    if super::window::on_main() {
+        ensure_polled();
+    }
+    let Some(name) = PADS.lock().unwrap().get(id as usize).map(|e| e.name.clone()) else {
+        return JOYERR_UNPLUGGED;
+    };
+    let m = mem();
+    m.slice(p, 0x194).fill(0);
+    put_cstr(p + 4, &name, 32);
+    // X, Y, Z, then (after wNumButtons and the polling periods) R, U, V: 0...65535
+    for k in 0..3 {
+        m.wr32(p + 0x28 + 8 * k, 0xffff);
+        m.wr32(p + 0x4c + 8 * k, 0xffff);
+    }
+    m.wr32(p + 0x3c, JOY_BUTTONS.len() as u32);
+    m.wr32(p + 0x40, 10);
+    m.wr32(p + 0x44, 1000);
+    // JOYCAPS_HASZ | HASR | HASU | HASV | HASPOV | POV4DIR
+    m.wr32(p + 0x60, 0x3f);
+    m.wr32(p + 0x64, 6);
+    m.wr32(p + 0x68, 6);
+    m.wr32(p + 0x6c, 32);
+    put_cstr(p + 0x70, "rust", 32);
+    0
+}
+
+/// joyGetPosEx(id, JOYINFOEX*): every value, whatever dwFlags asks.
+fn joy_get_pos_ex(c: &mut Cpu) -> u32 {
+    let (id, p) = (arg(c, 0), arg(c, 1));
+    if p == 0 {
+        return JOYERR_PARMS;
+    }
+    let Some(pad) = joystick_pad(id) else {
+        return JOYERR_UNPLUGGED;
+    };
+    let m = mem();
+    let axes = crate::game::game().joystick_axes(id, &pad);
+    for (k, v) in axes.into_iter().enumerate() {
+        let v = ((v.clamp(-1.0, 1.0) + 1.0) * 32767.5).round() as u32;
+        m.wr32(p + 8 + 4 * k as u32, v.min(0xffff));
+    }
+    let held = crate::game::game().pad_buttons(id, pad.buttons);
+    let (mut buttons, mut count) = (0, 0);
+    for (k, &b) in JOY_BUTTONS.iter().enumerate() {
+        let on = if b == u32::MAX { pad.start } else { held & 1 << b != 0 };
+        buttons |= (on as u32) << k;
+        count += on as u32;
+    }
+    m.wr32(p + 0x20, buttons);
+    m.wr32(p + 0x24, count);
+    let dir = |b: u32| (held >> b & 1) as i32;
+    let pov = match (dir(14) - dir(13), dir(11) - dir(12)) {
+        (0, 1) => 0,
+        (1, 1) => 4500,
+        (1, 0) => 9000,
+        (1, -1) => 13500,
+        (0, -1) => 18000,
+        (-1, -1) => 22500,
+        (-1, 0) => 27000,
+        (-1, 1) => 31500,
+        _ => JOY_POVCENTERED,
+    };
+    m.wr32(p + 0x28, pov);
+    0
+}
+
+/// winmm's joystick functions (`misc.rs` lists them with the rest of winmm).
+pub const JOY_IMPORTS: &[Import] = &[
+    ("joyGetDevCapsA", 3, joy_get_dev_caps),
+    ("joyGetPosEx", 2, joy_get_pos_ex),
+];
+
 // ---- the system keyboard and mouse ---------------------------------------------------------------
 //
 // From nuclear_rust_strike. Keys and buttons come from `user32::poll` (`key`, `button`, `wheel`),

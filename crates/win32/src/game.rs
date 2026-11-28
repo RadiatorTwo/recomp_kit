@@ -126,6 +126,20 @@ pub trait Game: Sync {
         buttons
     }
 
+    /// The axes winmm joystick `n` (pad n) reports to joyGetPosEx: X Y Z R U V, -1...1, 0 the
+    /// centre. Default `dinput::joystick_axes`: left stick X/Y, triggers on Z, right stick R/U
+    /// (POD: the triggers as gas and brake on Y).
+    fn joystick_axes(&self, _n: u32, pad: &crate::platform::dinput::Pad) -> [f32; 6] {
+        crate::platform::dinput::joystick_axes(pad)
+    }
+
+    /// The first pad's buttons that are keys now (button number as in `dinput::CONTROLS`, key
+    /// name as in <PREFIX>_INPUT; the left stick counts as the D-pad): a game's menus that work
+    /// with the keyboard (POD: D-pad as arrows, A Enter, B Escape), empty while the pad plays.
+    fn pad_keys(&self) -> &'static [(u32, &'static str)] {
+        &[]
+    }
+
     /// What the pad's Start is now: Escape (a game's pause), Enter (its menus) or nothing
     /// (while it waits for a control to assign, so Start can be assigned too).
     fn pad_start(&self) -> PadStart {

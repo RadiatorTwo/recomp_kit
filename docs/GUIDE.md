@@ -446,6 +446,14 @@ mission work as in rustcoil `gamepad.rs` (`Pad::buttons`, pressed as the command
 Analog controls (a racing game): find the function the game asks for a control's strength
 and hook it, answering from `Pad::stick` and `Pad::triggers` (0..1, recorded as
 `pad@RT=0.4`); a squared stick steers less twitchily (motorhead_rust `pad.rs`).
+A game that reads joysticks through winmm (joyGetDevCapsA, joyGetPosEx) gets pad n as
+joystick n (`dinput::JOY_IMPORTS`; with one pad there is no joystick 1): axes 0...65535,
+buttons A B X Y LB RB Back Start L3 R3, the D-pad as the hat. `Game::joystick_axes` puts
+values on the axes (default: left stick X/Y, triggers on Z; POD: the triggers as pedals on
+Y, where its "Wheel" takes gas and brake). Menus that know the keyboard: `Game::pad_keys`
+makes the first pad's buttons keys while the game returns them (POD: D-pad and stick as
+arrows, A Enter, B Escape; empty while a race runs, which a hook on its per-frame steering
+tells).
 `Game::pad_buttons` changes which buttons the game sees (Motorhead's menus confirm with the
 first button: A is reported there). `Game::pad_start` decides what Start is: Escape (pause,
 the default), Enter in the game's menus, nothing while the game waits for a control to assign

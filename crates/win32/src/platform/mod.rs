@@ -1242,7 +1242,12 @@ pub(crate) fn find_import(dll: &str, name: &str) -> Option<&'static Import> {
         "ADVAPI32.DLL" => &[advapi32::IMPORTS],
         "DDRAW.DLL" => &[ddraw::IMPORTS],
         "DSOUND.DLL" => &[dsound::IMPORTS],
-        "WINMM.DLL" => &[dsound::IMPORTS, misc::IMPORTS, waveout::IMPORTS],
+        "WINMM.DLL" => &[
+            dsound::IMPORTS,
+            misc::IMPORTS,
+            waveout::IMPORTS,
+            dinput::JOY_IMPORTS,
+        ],
         "OLE32.DLL" => &[dshow::IMPORTS, misc::IMPORTS],
         "DINPUT.DLL" => &[dinput::IMPORTS],
         "AVIFIL32.DLL" | "MSVFW32.DLL" => &[avi::IMPORTS, misc::IMPORTS],

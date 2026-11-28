@@ -235,6 +235,9 @@ White. Most apply to any game of that time. Add new ones here.
   at ~0.45, and a fixed threshold (0.3) fired the heavy weapon all the time. Note each pad's
   lowest trigger value seen (the first read to start with) and count 30% of the travel beyond
   that rest as pressed (`dinput.rs` `trigger_down`, from future_rust_cop).
+- Only the window's thread may pump (`window::pump`, `dinput::ensure_polled`): joyGetDevCapsA
+  pumped from POD's game thread, and from then on the window showed nothing new and took no
+  input (the game ran on behind it). Off the window's thread use what the last pump read.
 - DirectInput gets input without the game's message loop: a game may wait for a key with
   Sleep and GetDeviceData only (Recoil's briefing). DirectInput reads fetch the window's input
   (`user32::poll_input`), else such a wait never ends.

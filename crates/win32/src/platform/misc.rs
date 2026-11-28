@@ -80,12 +80,6 @@ fn mci_get_error_string(c: &mut Cpu) -> u32 {
     1
 }
 
-/// joyGetDevCapsA, joyGetPosEx: no joystick (JOYERR_UNPLUGGED); the game reads its gamepads
-/// through DirectInput.
-fn joy_unplugged(_: &mut Cpu) -> u32 {
-    167
-}
-
 /// mixerGetID(object, &id, flags): mixer 0.
 fn mixer_get_id(c: &mut Cpu) -> u32 {
     if arg(c, 1) != 0 {
@@ -232,8 +226,6 @@ pub const IMPORTS: &[Import] = &[
     ("DrawDibDraw", 13, ret1),
     // MCIWndCreateA(parent, instance, style, file): no MCI window (null)
     ("MCIWndCreateA", -1, ret0),
-    ("joyGetDevCapsA", 3, joy_unplugged),
-    ("joyGetPosEx", 2, joy_unplugged),
     ("mixerGetID", 3, mixer_get_id),
     ("mciSendCommandA", 4, super::cdaudio::mci_send_command),
     ("mciGetErrorStringA", 3, mci_get_error_string),

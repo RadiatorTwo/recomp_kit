@@ -49,9 +49,10 @@ struct State {
     depth_func: u32,
     depth_mask: bool,
     depth_bias: i32,
-    /// grFogMode, grFogColorValue (ARGB)
+    /// grFogMode, grFogColorValue (ARGB), grFogTable
     fog: u32,
     fog_color: u32,
+    fog_table: [u8; 64],
     /// grColorMask: rgb, alpha
     color_mask: (bool, bool),
 }
@@ -462,8 +463,9 @@ uniform int linear_filter;
 uniform int edge;      // how the chroma key's soft edge is applied (see `flush`)
 uniform int depth_mode;   // 0 off, 1 z-buffer (ooz), 2 w-buffer (1/oow)
 uniform float depth_bias; // grDepthBiasLevel
-uniform int fog_mode;     // grFogMode: 1 iterated alpha, | 0x100 mult2, | 0x200 add2
+uniform int fog_mode;     // grFogMode: 1 iterated alpha, 2 table, | 0x100 mult2, | 0x200 add2
 uniform vec3 fog_color;
+uniform float fog_table[64];  // grFogTable, 0..1
 in vec4 vcol;
 noperspective in vec3 stq;
 noperspective in vec2 depth;  // ooz, oow
@@ -634,9 +636,23 @@ void main() {
     if (edge == 2) a *= cover;
     if (edge == 3) c *= cover;
     if (cover <= 0.0) discard;
-    // fog after the combine units: the factor is the iterated alpha
-    if ((fog_mode & 0xff) == 1) {
-        float f = clamp(vcol.a, 0.0, 1.0);
+    // fog after the combine units: the factor is the iterated alpha or the table's entry for w
+    if ((fog_mode & 0xff) == 1 || (fog_mode & 0xff) == 2) {
+        float f;
+        if ((fog_mode & 0xff) == 1) {
+            f = clamp(vcol.a, 0.0, 1.0);
+        } else {
+            // entry i is for w = 2^(3 + i/4) / (8 - i%4) (guFogTableIndexToW): four entries per
+            // octave of w, evenly spaced in 1/w; between two entries the hardware interpolates
+            float i = 63.0;
+            if (depth.y > 0.0) {
+                float w = max(1.0 / depth.y, 1.0);
+                float e = floor(log2(w));
+                i = clamp(4.0 * e + 8.0 - 8.0 / (w / exp2(e)), 0.0, 63.0);
+            }
+            int i0 = int(i);
+            f = mix(fog_table[i0], fog_table[min(i0 + 1, 63)], i - float(i0));
+        }
         if ((fog_mode & 0x100) != 0) c = (1.0 - f) * c;
         else if ((fog_mode & 0x200) != 0) c = f * fog_color;
         else c = mix(c, fog_color, f);
@@ -689,6 +705,7 @@ struct Uniforms {
     depth_bias: Option<glow::UniformLocation>,
     fog_mode: Option<glow::UniformLocation>,
     fog_color: Option<glow::UniformLocation>,
+    fog_table: Option<glow::UniformLocation>,
     glow: Option<glow::UniformLocation>,
 }
 
@@ -710,6 +727,7 @@ impl Uniforms {
             depth_bias: u("depth_bias"),
             fog_mode: u("fog_mode"),
             fog_color: u("fog_color"),
+            fog_table: u("fog_table"),
             glow: u("glow"),
         }
     }
@@ -1160,6 +1178,7 @@ impl Glide {
                     depth_bias: 0,
                     fog: 0,
                     fog_color: 0,
+                    fog_table: [0; 64],
                     color_mask: (true, true),
                 },
                 batch: Vec::new(),
@@ -1682,6 +1701,8 @@ impl Glide {
                 (fc >> 8 & 0xff) as f32 / 255.0,
                 (fc & 0xff) as f32 / 255.0,
             );
+            let table = s.fog_table.map(|v| v as f32 / 255.0);
+            gl.uniform_1_f32_slice(u.fog_table.as_ref(), &table);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
             let bytes =
                 std::slice::from_raw_parts(self.batch.as_ptr() as *const u8, self.batch.len() * 4);
@@ -2666,8 +2687,8 @@ fn depth_bias_level(c: &mut Cpu) -> u32 {
 
 fn fog_mode(c: &mut Cpu) -> u32 {
     let v = arg(c, 0);
-    if v & 0xff > 1 {
-        log!("warn: grFogMode({v:#x}): only iterated alpha fog is done");
+    if v & 0xff > 2 {
+        log!("warn: grFogMode({v:#x}): only iterated alpha and table fog are done");
     }
     with(|g, gl| g.set(gl, |s| s.fog = v));
     0
@@ -2676,6 +2697,14 @@ fn fog_mode(c: &mut Cpu) -> u32 {
 fn fog_color_value(c: &mut Cpu) -> u32 {
     let v = arg(c, 0);
     with(|g, gl| g.set(gl, |s| s.fog_color = v));
+    0
+}
+
+/// grFogTable(GrFog_t table[64]): the fog factor for each w (see the fragment shader).
+fn fog_table(c: &mut Cpu) -> u32 {
+    let mut t = [0u8; 64];
+    t.copy_from_slice(mem().slice(arg(c, 0), 64));
+    with(|g, gl| g.set(gl, |s| s.fog_table = t));
     0
 }
 
@@ -3354,6 +3383,7 @@ const FUNCTIONS: &[(&str, fn(&mut Cpu) -> u32)] = &[
     ("grSstOrigin", sst_origin),
     ("grFogMode", fog_mode),
     ("grFogColorValue", fog_color_value),
+    ("grFogTable", fog_table),
     ("grColorMask", color_mask),
     ("grRenderBuffer", ret0),
     ("grGlideGetState", glide_get_state),
