@@ -61,10 +61,10 @@ pub enum Decoded {
     /// A new picture is ready.
     Picture,
     /// A picture, and an inter frame follows in the same chunk at this byte (Indeo 4 key
-    /// frames of B-frame streams): decode it after taking the picture; a later NULL_LAST
-    /// frame shows it.
+    /// frames of B-frame streams): decode it after taking the picture; it is shown after the
+    /// B-frames that follow.
     PictureThen(usize),
-    /// Show the inter frame decoded along with the key frame before.
+    /// Show the reference frame held back (B-frame mode: the last one of the group).
     ShowHeld,
 }
 
@@ -617,6 +617,20 @@ impl Ivi {
         // a bad size here is not fatal: the first key frame sets the real one
         let _ = ivi.init_planes(&conf);
         ivi
+    }
+
+    /// Whether the frame decoded last is a key frame.
+    pub fn is_key(&self) -> bool {
+        match self.version {
+            Version::Indeo4 => matches!(self.frame_type, IVI4_INTRA | IVI4_INTRA1),
+            Version::Indeo5 => self.frame_type == FRAMETYPE_INTRA,
+        }
+    }
+
+    /// Whether the frame decoded last is an Indeo 4 inter frame B-frames predict from: in
+    /// B-frame mode it is shown after the B-frames that follow it in the stream.
+    pub fn is_inter(&self) -> bool {
+        self.version == Version::Indeo4 && self.frame_type == IVI4_INTER
     }
 
     /// The decoded picture size.

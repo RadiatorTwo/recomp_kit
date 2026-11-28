@@ -105,6 +105,58 @@ fn ffmpeg_frames(path: &Path) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
+/// An Indeo 4 frame's type (bits 18..21 after the picture start code): 0 intra, 2 inter,
+/// 3 bidirectional, 6 the empty frame closing a B-frame group; None for other data.
+fn frame_type(frame: &[u8]) -> Option<u32> {
+    let w = u32::from_le_bytes(frame.get(..4)?.try_into().ok()?);
+    (w & 0x3ffff == 0x3fff8).then_some(w >> 18 & 7)
+}
+
+/// Where FFmpeg has each of our pictures (None: nowhere). In B-frame streams the reference
+/// frames come before the B-frames that lie between them and the one before: I+P1 B B P2 B B
+/// ... Pn B B NULL is shown I B B P1 B B P2 ... Pn. FFmpeg shows each P at once and P1 at the
+/// NULL (I B B P2 B B P3 ... Pn P1, the pictures jump back and forth every third frame):
+/// the same pictures at other places. A group that a key frame or the end of the video ends
+/// shows its P1 nowhere in FFmpeg.
+fn ffmpeg_order(types: &[Option<u32>]) -> Vec<Option<usize>> {
+    let mut order: Vec<Option<usize>> = (0..types.len()).map(Some).collect();
+    // the reference frames' pictures since the last key frame
+    let mut refs: Vec<usize> = Vec::new();
+    let mut group = false;
+    let shift = |order: &mut Vec<Option<usize>>, refs: &[usize]| {
+        for k in 1..refs.len() {
+            order[refs[k]] = Some(refs[k - 1]);
+        }
+    };
+    for (i, t) in types.iter().enumerate() {
+        match t {
+            Some(0 | 1) => {
+                if group && !refs.is_empty() {
+                    order[refs[0]] = None;
+                    shift(&mut order, &refs);
+                }
+                refs.clear();
+                group = true;
+            }
+            Some(2) if group => refs.push(i),
+            Some(6) if group => {
+                refs.push(i);
+                order[refs[0]] = Some(i);
+                shift(&mut order, &refs);
+                order[i] = Some(refs[refs.len() - 2]);
+                refs.clear();
+                group = false;
+            }
+            _ => {}
+        }
+    }
+    if group && !refs.is_empty() {
+        order[refs[0]] = None;
+        shift(&mut order, &refs);
+    }
+    order
+}
+
 /// The video folder in `game_files` (Recoil: `Video`, POD: `POD/DATA/BINARY/VIDEO`), in the
 /// repository or in a folder above it (for git worktrees).
 fn video_dir() -> PathBuf {
@@ -153,6 +205,8 @@ fn decode_game_videos() {
         let (w, h) = (avi.width as usize, avi.height as usize);
         let picture_size = w * h + 2 * w.div_ceil(4) * h.div_ceil(4);
         let mut mine = Vec::new();
+        // the Indeo 4 frame type of each picture (B-frame groups, see `ffmpeg_order`)
+        let mut types = Vec::new();
 
         let t = Instant::now();
         let last = avi.frames.len().saturating_sub(1);
@@ -160,6 +214,7 @@ fn decode_game_videos() {
             match dec.decode(frame) {
                 Ok(true) => {
                     pictures += 1;
+                    types.push(frame_type(frame));
                     if reference.is_some() {
                         let (y, _, _) = dec.planes();
                         let (u, v) = dec.chroma_quarter();
@@ -192,8 +247,13 @@ fn decode_game_videos() {
             Some(r) => {
                 let theirs: Vec<&[u8]> = r.chunks(picture_size).collect();
                 let ours: Vec<&[u8]> = mine.chunks(picture_size).collect();
+                let order = if indeo4 {
+                    ffmpeg_order(&types)
+                } else {
+                    (0..ours.len()).map(Some).collect()
+                };
                 let differ: Vec<usize> = (0..ours.len().min(theirs.len()))
-                    .filter(|&i| ours[i] != theirs[i])
+                    .filter(|&i| order[i].is_some_and(|k| theirs.get(k) != Some(&ours[i])))
                     .collect();
                 println!(
                     "{name}: compared with ffmpeg: {} / {} pictures, {} differ{}",

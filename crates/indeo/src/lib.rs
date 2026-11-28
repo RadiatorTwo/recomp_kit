@@ -58,7 +58,8 @@ pub struct Decoder {
     // the decoder's own quarter-size chroma, before scaling up
     u410: Vec<u8>,
     v410: Vec<u8>,
-    /// Indeo 4 B-frame mode: the inter frame decoded along with the key frame, shown later
+    /// Indeo 4 B-frame mode: the reference frame decoded last, shown after the B-frames that
+    /// follow it in the stream
     held: Option<Held>,
 }
 
@@ -124,8 +125,30 @@ impl Decoder {
             ivi::Decoded::Nothing => return Ok(false),
             ivi::Decoded::Picture => {
                 let (w, h) = self.ivi.size();
-                self.resize(w as usize, h as usize);
-                self.ivi.output(&mut self.y, &mut self.u410, &mut self.v410);
+                let size = (w as usize, h as usize) == (self.width, self.height);
+                match self.held.take() {
+                    // B-frame mode: the stream sends a reference frame before the B-frames
+                    // that lie between it and the one before (I+P1 B B P2 B B P3 ... is shown
+                    // I B B P1 B B P2 ...): the one held back is shown now, this one held
+                    Some(held) if size && self.ivi.is_inter() => {
+                        let mut next = Held {
+                            y: vec![0; self.y.len()],
+                            u: vec![0; self.u410.len()],
+                            v: vec![0; self.v410.len()],
+                        };
+                        self.ivi.output(&mut next.y, &mut next.u, &mut next.v);
+                        self.y = held.y;
+                        self.u410 = held.u;
+                        self.v410 = held.v;
+                        self.held = Some(next);
+                    }
+                    // a B-frame keeps it; a key frame starts again (the one held is not shown)
+                    held => {
+                        self.held = held.filter(|_| !self.ivi.is_key());
+                        self.resize(w as usize, h as usize);
+                        self.ivi.output(&mut self.y, &mut self.u410, &mut self.v410);
+                    }
+                }
             }
             ivi::Decoded::PictureThen(at) => {
                 // show the key frame now; the inter frame sent with it waits for NULL_LAST
