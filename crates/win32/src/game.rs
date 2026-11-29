@@ -283,6 +283,12 @@ pub trait GlideExt: Sync {
     /// showing, a picture that took longer to draw came late: Recoil's moving tank lagged
     /// behind on every logic frame's picture and jumped ahead on the next).
     fn before_shown(&self) {}
+    /// A vertex's place on the screen (x, y as the game gave them, its oow): a better one, or
+    /// None to keep it. A game that rounds its vertices to whole pixels gives them back with
+    /// their fraction here (rust_pod_gold `subpixel.rs`), so its polygons no longer wobble.
+    fn vertex(&self, _x: f32, _y: f32, _oow: f32) -> Option<(f32, f32)> {
+        None
+    }
 }
 
 static GAME: OnceLock<&'static dyn Game> = OnceLock::new();

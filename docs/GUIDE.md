@@ -530,6 +530,16 @@ for things just outside the picture. LESSONS, Shadows), heat shimmer, bloom, HDR
 mapping. Graphics glitches are fixed even if the original has them. Do not spend time proving
 that it does.
 
+Wobbling polygons (as on a PlayStation): many games of the time project their vertices to
+whole pixels, so every vertex jumps from pixel to pixel as the camera moves. Check what Glide
+gets (x and y with no fraction). The fix in rust_pod_gold (`subpixel.rs`): hook the projection,
+let it run, compute the exact places again (keep the fraction, use an exact 1/z where the game
+takes a table), and give them back through `GlideExt::vertex` (Glide's x, y and oow in, the
+exact place out; match by the whole pixel and z, as oow is mostly a constant / z). The game's
+own clipping makes new vertices from whole pixels: each lies on an edge of the polygon it got,
+so put it where the exact edge crosses the view's edge. A sky or other fixed-point paths need
+the same. A setting (on by default), off for the original look.
+
 Bloom is in the kit (`bloom.rs`, from rustcoil). Call `glide::bloom(rows)` once the 3D views are
 drawn and before the HUD, with the view's rows (rustcoil `cut::bloom`). Add the row
 `options::bloom()` to a page (setting `BloomLevel`: Off, Low, Medium, High). Only effects glow:

@@ -1795,9 +1795,14 @@ impl Glide {
         let b = b.map(f32::to_bits);
         // with the origin at the lower left, y counts up from the bottom
         let flip = self.lower_left.then_some(self.space.1 as f32);
+        let ext = crate::game::game().glide();
         let xy = |v: u32| {
-            let y = f32::from_bits(m.rd32(v + 4));
-            (f32::from_bits(m.rd32(v)), flip.map_or(y, |h| h - y))
+            let (x, y) = (f32::from_bits(m.rd32(v)), f32::from_bits(m.rd32(v + 4)));
+            // the game's own place for the vertex (one more precise than Glide got)
+            let (x, y) = ext
+                .and_then(|e| e.vertex(x, y, f32::from_bits(m.rd32(v + 0x20))))
+                .unwrap_or((x, y));
+            (x, flip.map_or(y, |h| h - y))
         };
         // a line: a quad as wide as the game's line at its resolution
         let quad = if let [v0, v1] = *verts {
