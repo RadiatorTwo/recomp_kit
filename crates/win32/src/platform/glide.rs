@@ -3167,6 +3167,15 @@ fn chromakey_mode(c: &mut Cpu) -> u32 {
     0
 }
 
+/// grAlphaControlsITRGBLighting(FxBool): with TRUE the alpha's sign would pick constant or
+/// iterated color as the lighting. FALSE is Glide's default (POD only passes FALSE).
+fn alpha_controls_itrgb_lighting(c: &mut Cpu) -> u32 {
+    if arg(c, 0) != 0 {
+        log!("warn: grAlphaControlsITRGBLighting(TRUE) is not done");
+    }
+    0
+}
+
 fn chromakey_value(c: &mut Cpu) -> u32 {
     let k = arg(c, 0);
     with(|g, gl| g.set(gl, |s| s.key = k));
@@ -3377,6 +3386,7 @@ const FUNCTIONS: &[(&str, fn(&mut Cpu) -> u32)] = &[
     ("grAlphaTestReferenceValue", alpha_test_reference),
     ("grChromakeyMode", chromakey_mode),
     ("grChromakeyValue", chromakey_value),
+    ("grAlphaControlsITRGBLighting", alpha_controls_itrgb_lighting),
     ("grTexFilterMode", tex_filter_mode),
     ("grTexClampMode", tex_clamp_mode),
     ("grTexMipMapMode", ret0),
