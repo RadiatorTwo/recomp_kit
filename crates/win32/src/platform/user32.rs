@@ -1097,16 +1097,14 @@ fn map_virtual_key(c: &mut Cpu) -> u32 {
 }
 
 /// ToAscii(vk, scan, key state[256], out word, flags): the character, 1 if there is one.
+/// Without one the word is 0: games read it without looking at the result (Motorhead's
+/// name field took the last key's character for Shift and the arrows).
 fn to_ascii(c: &mut Cpu) -> u32 {
     let (vk, state, out) = ((arg(c, 0) & 0xff) as u8, arg(c, 2), arg(c, 3));
     let shift = state != 0 && mem().rd8(state + 0x10) & 0x80 != 0;
-    match char_of(vk, shift) {
-        Some(ch) => {
-            mem().wr16(out, ch as u16);
-            1
-        }
-        None => 0,
-    }
+    let ch = char_of(vk, shift);
+    mem().wr16(out, ch.unwrap_or(0) as u16);
+    ch.is_some() as u32
 }
 
 /// GetKeyboardState(buf[256]): bit 7 down (Num Lock toggled on, as GetKeyState says).
