@@ -253,6 +253,14 @@ struct Glide {
     glow_mask: glow::Texture,
     /// with MSAA: the mask's multisampled renderbuffer (resolved into `glow_mask` for `bloom`)
     ms_glow: Option<glow::Renderbuffer>,
+    /// beside `color` (its third attachment, R8): how far primitives hide what was cleared, for
+    /// `fill_holes`. One drawn opaque writes 1, one blended by its alpha the alpha, one adding
+    /// light or darkening 0; the largest stays (blended with MAX: a primitive drawn over another
+    /// takes no coverage away), a clear sets 0. Without per-buffer blending (GL 4.0 or
+    /// ARB_draw_buffers_blend) it is not written and the gaps are not filled.
+    cover_mask: glow::Texture,
+    ms_cover: Option<glow::Renderbuffer>,
+    per_buffer_blend: bool,
     /// with MSAA: the multisampled renderbuffer drawn into, its samples and its number (a
     /// thread's framebuffer for it is found by that, not by the GL name, which may come again);
     /// resolved into `color` at grBufferSwap
@@ -323,6 +331,8 @@ struct Glide {
     blit: (glow::Program, glow::Texture),
     /// the glow's passes, once used (`bloom`)
     bloom: Option<super::bloom::Bloom>,
+    /// the gaps' filling, once used (`fill_holes`)
+    fill: Option<super::fill::Fill>,
 }
 
 /// Glide's state, global: a game may draw from more than one thread (Nuclear Strike: its game
@@ -474,8 +484,10 @@ flat in vec4 konst;    // the constant colour
 flat in uvec4 vmode;   // combine units and texture, packed by `add`
 flat in vec4 st_box;   // the primitive's texture rectangle
 uniform float glow;    // 1: a glowing effect's primitive (see `Glide::glow_mask`)
+uniform int cover;     // the coverage written: 0 none, 1 the alpha, 2 one (see `cover_mask`)
 layout(location = 0) out vec4 color;
 layout(location = 1) out vec4 glow_mask;
+layout(location = 2) out vec4 cover_mask;
 
 ivec4 cc;              // colour combine: function, factor, local, other
 int cc_inv;
@@ -660,6 +672,7 @@ void main() {
     color = vec4(c, a);
     // blended like the colour (its alpha the factor): an effect's coverage, 0 for the rest
     glow_mask = vec4(glow, 0.0, 0.0, a);
+    cover_mask = vec4(cover == 2 ? 1.0 : cover == 1 ? a : 0.0, 0.0, 0.0, 1.0);
 }
 "#;
 
@@ -707,6 +720,7 @@ struct Uniforms {
     fog_color: Option<glow::UniformLocation>,
     fog_table: Option<glow::UniformLocation>,
     glow: Option<glow::UniformLocation>,
+    cover: Option<glow::UniformLocation>,
 }
 
 impl Uniforms {
@@ -729,11 +743,12 @@ impl Uniforms {
             fog_color: u("fog_color"),
             fog_table: u("fog_table"),
             glow: u("glow"),
+            cover: u("cover"),
         }
     }
 }
 
-/// The glow mask's storage for a target of `size` (cleared: nothing glows).
+/// A mask's storage for a target of `size` (cleared: nothing glows, nothing covered).
 fn mask_storage(gl: &glow::Context, t: glow::Texture, (w, h): (u32, u32)) {
     unsafe {
         gl.bind_texture(glow::TEXTURE_2D, Some(t));
@@ -1104,6 +1119,12 @@ impl Glide {
             );
             let glow_mask = texture(gl, true);
             mask_storage(gl, glow_mask, target);
+            let cover_mask = texture(gl, false);
+            mask_storage(gl, cover_mask, target);
+            let per_buffer_blend = gl.version().major >= 4
+                || gl
+                    .supported_extensions()
+                    .contains("GL_ARB_draw_buffers_blend");
             let prog = compile(gl, VS, FS);
             let vbo = gl.create_buffer().expect("GL buffer");
             let aniso_max = if gl
@@ -1139,6 +1160,9 @@ impl Glide {
                 color,
                 glow_mask,
                 ms_glow: None,
+                cover_mask,
+                ms_cover: None,
+                per_buffer_blend,
                 ms: None,
                 made: 0,
                 ms_max: gl.get_parameter_i32(glow::MAX_SAMPLES).max(0) as u32,
@@ -1192,6 +1216,7 @@ impl Glide {
                 lfb_rgba: Vec::new(),
                 blit,
                 bloom: None,
+                fill: None,
             }
         }
     }
@@ -1206,7 +1231,8 @@ impl Glide {
 
     /// This thread's framebuffer drawing into `color`.
     fn color_fbo(&mut self, gl: &glow::Context) -> glow::Framebuffer {
-        let (color, depth, mask) = (self.color, self.depth_rb, self.glow_mask);
+        let (color, depth, mask, cover) =
+            (self.color, self.depth_rb, self.glow_mask, self.cover_mask);
         *self
             .local(gl)
             .fbos
@@ -1226,6 +1252,13 @@ impl Glide {
                     glow::COLOR_ATTACHMENT1,
                     glow::TEXTURE_2D,
                     Some(mask),
+                    0,
+                );
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT2,
+                    glow::TEXTURE_2D,
+                    Some(cover),
                     0,
                 );
                 gl.framebuffer_renderbuffer(
@@ -1282,7 +1315,7 @@ impl Glide {
     /// This thread's framebuffer drawing into the multisampled renderbuffer, if there is one.
     fn ms_fbo(&mut self, gl: &glow::Context) -> Option<glow::Framebuffer> {
         let (rb, _, n, depth) = self.ms?;
-        let mask = self.ms_glow?;
+        let (mask, cover) = (self.ms_glow?, self.ms_cover?);
         Some(
             *self
                 .local(gl)
@@ -1302,6 +1335,12 @@ impl Glide {
                         glow::COLOR_ATTACHMENT1,
                         glow::RENDERBUFFER,
                         Some(mask),
+                    );
+                    gl.framebuffer_renderbuffer(
+                        glow::FRAMEBUFFER,
+                        glow::COLOR_ATTACHMENT2,
+                        glow::RENDERBUFFER,
+                        Some(cover),
                     );
                     gl.framebuffer_renderbuffer(
                         glow::FRAMEBUFFER,
@@ -1327,18 +1366,25 @@ impl Glide {
         }
     }
 
-    /// GL's viewport for the view, and a clip rectangle (x0 y0 x1 y1 in screen pixels) as
-    /// its scissor box.
-    fn scissor(&self, gl: &glow::Context, c: [i32; 4]) {
+    /// A clip rectangle (x0 y0 x1 y1 in screen pixels) in the target's pixels (from the top).
+    fn clip_box(&self, c: [i32; 4]) -> [i32; 4] {
         let ([vx, vy, vw, vh], (cut0, cut1)) = self.view_rect();
         let th = self.target.1 as f32;
         let (sx, sy) = (vw / self.res.0 as f32, vh / self.res.1 as f32);
-        let x0 = (vx + c[0] as f32 * sx).max(cut0).round() as i32;
-        let x1 = (vx + c[2] as f32 * sx).min(cut1).round() as i32;
-        let (y0, y1) = (
+        [
+            (vx + c[0] as f32 * sx).max(cut0).round() as i32,
             (vy + c[1] as f32 * sy).max(0.0).round() as i32,
+            (vx + c[2] as f32 * sx).min(cut1).round() as i32,
             (vy + c[3] as f32 * sy).min(th).round() as i32,
-        );
+        ]
+    }
+
+    /// GL's viewport for the view, and a clip rectangle (x0 y0 x1 y1 in screen pixels) as
+    /// its scissor box.
+    fn scissor(&self, gl: &glow::Context, c: [i32; 4]) {
+        let ([vx, vy, vw, vh], _) = self.view_rect();
+        let th = self.target.1 as f32;
+        let [x0, y0, x1, y1] = self.clip_box(c);
         unsafe {
             gl.viewport(
                 vx.round() as i32,
@@ -1376,6 +1422,7 @@ impl Glide {
                 glow::PixelUnpackData::Slice(None),
             );
             mask_storage(gl, self.glow_mask, (w, h));
+            mask_storage(gl, self.cover_mask, (w, h));
             gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.depth_rb));
             gl.renderbuffer_storage(
                 glow::RENDERBUFFER,
@@ -1412,7 +1459,10 @@ impl Glide {
                 gl.delete_renderbuffer(rb);
                 gl.delete_renderbuffer(depth);
             }
-            if let Some(m) = self.ms_glow.take() {
+            for m in [self.ms_glow.take(), self.ms_cover.take()]
+                .into_iter()
+                .flatten()
+            {
                 gl.delete_renderbuffer(m);
             }
             if samples == 0 {
@@ -1437,10 +1487,20 @@ impl Glide {
                 w,
                 h,
             );
-            let mask = gl.create_renderbuffer().expect("GL renderbuffer");
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(mask));
-            gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples as i32, glow::R8, w, h);
-            self.ms_glow = Some(mask);
+            let mask = || {
+                let m = gl.create_renderbuffer().expect("GL renderbuffer");
+                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(m));
+                gl.renderbuffer_storage_multisample(
+                    glow::RENDERBUFFER,
+                    samples as i32,
+                    glow::R8,
+                    w,
+                    h,
+                );
+                m
+            };
+            self.ms_glow = Some(mask());
+            self.ms_cover = Some(mask());
             self.made += 1;
             self.ms = Some((rb, samples, self.made, depth));
             let fbo = self.ms_fbo(gl).unwrap();
@@ -1488,7 +1548,13 @@ impl Glide {
     }
 
     /// With MSAA: the glow mask's samples into `glow_mask`, inside `clip` (x y w h, GL's).
-    fn resolve_glow_mask(&mut self, gl: &glow::Context, [x, y, w, h]: [i32; 4]) {
+    fn resolve_glow_mask(&mut self, gl: &glow::Context, clip: [i32; 4]) {
+        self.resolve_mask(gl, 1, clip);
+    }
+
+    /// With MSAA: the mask at colour attachment `n` (1 glow, 2 cover) resolved into its
+    /// texture, inside `clip` (x y w h, GL's).
+    fn resolve_mask(&mut self, gl: &glow::Context, n: u32, [x, y, w, h]: [i32; 4]) {
         let Some(fbo) = self.ms_fbo(gl) else {
             return;
         };
@@ -1496,9 +1562,12 @@ impl Glide {
         unsafe {
             gl.disable(glow::SCISSOR_TEST);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
-            gl.read_buffer(glow::COLOR_ATTACHMENT1);
+            let at = glow::COLOR_ATTACHMENT0 + n;
+            gl.read_buffer(at);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(color));
-            gl.draw_buffers(&[glow::NONE, glow::COLOR_ATTACHMENT1]);
+            let mut to = [glow::NONE; 3];
+            to[n as usize] = at;
+            gl.draw_buffers(&to[..=n as usize]);
             let (x1, y1) = (x + w, y + h);
             gl.blit_framebuffer(
                 x,
@@ -1536,7 +1605,15 @@ impl Glide {
             self.scissor(gl, clip);
             gl.use_program(Some(self.prog));
             gl.bind_vertex_array(Some(vao));
-            gl.draw_buffers(&[glow::COLOR_ATTACHMENT0, glow::COLOR_ATTACHMENT1]);
+            if self.per_buffer_blend {
+                gl.draw_buffers(&[
+                    glow::COLOR_ATTACHMENT0,
+                    glow::COLOR_ATTACHMENT1,
+                    glow::COLOR_ATTACHMENT2,
+                ]);
+            } else {
+                gl.draw_buffers(&[glow::COLOR_ATTACHMENT0, glow::COLOR_ATTACHMENT1]);
+            }
             let u = &self.uniforms;
             gl.uniform_2_f32(u.space.as_ref(), self.space.0 as f32, self.space.1 as f32);
             let filter = FILTER.load(Ordering::Relaxed);
@@ -1627,6 +1704,17 @@ impl Glide {
             gl.uniform_1_i32(u.edge.as_ref(), edge);
             let glowing = !opaque && !s.depth_mask;
             gl.uniform_1_f32(u.glow.as_ref(), glowing as u8 as f32);
+            // how far it hides what is below (`cover_mask`)
+            let cover = if opaque && edge != 1 {
+                2
+            } else if edge == 1
+                || (src == glow::SRC_ALPHA || src == glow::ONE) && dst == glow::ONE_MINUS_SRC_ALPHA
+            {
+                1
+            } else {
+                0
+            };
+            gl.uniform_1_i32(u.cover.as_ref(), cover);
             if opaque && edge != 1 {
                 gl.disable(glow::BLEND);
             } else {
@@ -1635,6 +1723,10 @@ impl Glide {
                     gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                 } else {
                     gl.blend_func(src, dst);
+                }
+                if self.per_buffer_blend {
+                    gl.blend_func_draw_buffer(2, glow::ONE, glow::ONE);
+                    gl.blend_equation_draw_buffer(2, glow::MAX);
                 }
             }
             // the depth buffer: z (1, 3) or w (2, 4); compared values grow towards the viewer
@@ -2596,10 +2688,14 @@ fn sst_win_close(_: &mut Cpu) -> u32 {
         if let Some(mut b) = g.bloom.take() {
             b.delete(gl);
         }
+        if let Some(mut f) = g.fill.take() {
+            f.delete(gl);
+        }
         gl.delete_texture(g.blit.1);
         gl.delete_texture(g.color);
         gl.delete_texture(g.glow_mask);
-        if let Some(m) = g.ms_glow.take() {
+        gl.delete_texture(g.cover_mask);
+        for m in [g.ms_glow.take(), g.ms_cover.take()].into_iter().flatten() {
             gl.delete_renderbuffer(m);
         }
         gl.delete_texture(g.array);
@@ -2643,9 +2739,17 @@ fn buffer_clear(c: &mut Cpu) -> u32 {
             }
             gl.clear(bits);
             gl.color_mask(true, true, true, true);
-            // the glow mask where the colour was cleared
+            // the masks where the colour was cleared (their draw buffers set: after a flush
+            // only the colour's is)
             if s.color_mask.0 {
+                gl.draw_buffers(&[
+                    glow::COLOR_ATTACHMENT0,
+                    glow::COLOR_ATTACHMENT1,
+                    glow::COLOR_ATTACHMENT2,
+                ]);
                 gl.clear_buffer_f32_slice(glow::COLOR, 1, &[0.0; 4]);
+                gl.clear_buffer_f32_slice(glow::COLOR, 2, &[0.0; 4]);
+                gl.draw_buffers(&[glow::COLOR_ATTACHMENT0]);
             }
             gl.disable(glow::SCISSOR_TEST);
         }
@@ -2999,6 +3103,29 @@ pub fn bloom(rows: (i32, i32)) {
         let (target, mask) = (g.target, g.glow_mask);
         g.bloom
             .get_or_insert_with(|| super::bloom::Bloom::new(gl))
+            .run(gl, out, mask, target, clip);
+    });
+}
+
+/// A 3D view is drawn (before the HUD): inside the clip window, the pixels no primitive
+/// covered since the last clear take the colour around them (`fill.rs`).
+pub fn fill_holes() {
+    with(|g, gl| {
+        g.flush(gl);
+        if !g.per_buffer_blend {
+            return;
+        }
+        let [x0, y0, x1, y1] = g.clip_box(g.state.clip);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let th = g.target.1 as i32;
+        let clip = [x0, th - y1, x1 - x0, y1 - y0];
+        let out = g.draw_fbo(gl);
+        g.resolve_mask(gl, 2, clip);
+        let (target, mask) = (g.target, g.cover_mask);
+        g.fill
+            .get_or_insert_with(|| super::fill::Fill::new(gl))
             .run(gl, out, mask, target, clip);
     });
 }

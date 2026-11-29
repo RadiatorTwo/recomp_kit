@@ -20,6 +20,7 @@ pub mod display;
 pub mod dplay;
 pub mod dshow;
 pub mod dsound;
+pub mod fill;
 pub mod frame_limit;
 pub mod gdi32;
 pub mod gl;

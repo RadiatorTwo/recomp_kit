@@ -548,6 +548,14 @@ glide draws a glow mask beside the picture. A primitive that is blended and writ
 Check first that this holds for your game: leave out exactly these primitives in a test
 (`flush`) and look at what goes missing. In Recoil only the effects went, sky and sand stayed.
 
+Gaps in the level (a face the level lacks, cracks between polygons) show the clear colour.
+`glide::fill_holes()` once a view is drawn (before the HUD, the view's clip window still set)
+gives pixels no primitive covered the colour around them (`fill.rs`, pull-push over mipmaps).
+Glide keeps the coverage in a third attachment (blended with MAX; needs GL 4.0 or
+ARB_draw_buffers_blend, else nothing is filled). Find the gaps first with a loud clear colour
+(set it in `buffer_clear` for a test) and count its pixels in screenshots. A setting, on by
+default (POD Gold: `FillGaps`).
+
 Settings the player (or a developer while testing) switches by hand do not need an environment
 variable: a menu box, the registry or a Cargo feature for test builds (`--features cheats`).
 Environment variables only for scripted tests.
