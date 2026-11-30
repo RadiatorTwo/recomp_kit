@@ -98,6 +98,11 @@ White. Most apply to any game of that time. Add new ones here.
   branch targets, calls, helpers and anything not a plain integer instruction (renderers'
   projection loops are long fld/fmul/fxch/faddp chains). `tests/x87_cache.rs` compares random
   chains cached and uncached (`lift::X87_CACHE`).
+- A function can run on into the next one without a jump (Expendable 0x44d690: a
+  stack-argument entry loads a float with `fld` and falls into the register-argument function
+  at 0x44d6a0, which takes it from ST(0)). The cache was written back only before joins
+  inside the function: the value was lost, and a depth index of -2e7 crashed. It is written
+  back before running on past the function's end as well (test `x87_fall`).
 - `fild qword` / `fistp qword` is the compilers' 64-bit memcpy idiom: an exact integer shadow
   (`st_int`) keeps it bit-exact.
 

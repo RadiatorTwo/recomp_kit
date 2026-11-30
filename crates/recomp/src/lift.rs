@@ -1162,7 +1162,9 @@ impl<'a, 'f> Lifter<'a, 'f> {
             None => self.insn(i),
         };
         if !ends {
-            if self.joins.contains(&i.next_ip32()) {
+            // a join, or the next function (an entry that runs on into it, test `x87_fall`)
+            let next = i.next_ip32();
+            if self.joins.contains(&next) || !self.f.inside(next) {
                 self.x87_settle();
             }
             self.goto(i.next_ip32());
