@@ -146,7 +146,12 @@ name the function).
   (ms after the game starts). Mouse positions are in 640x480 game pixels, `*n` holds for n ms,
   `text@Name` types, `pad@A*500` is the gamepad and `@file.txt` reads the list from a file.
 - `<PREFIX>_RECORD=file.txt`: record your own input and play it back later with
-  `INPUT=@file.txt`. F11 sets a mark with a screenshot.
+  `INPUT=@file.txt`. F11 sets a mark with a screenshot. In a game with a fixed logic rate
+  (8b) the recording counts in logic frames and saves the whole game at a race's or level's
+  start (`file.txt.1.state`): the replay goes exactly as recorded
+  (`win32::platform::input_clock`: `start` at the first logic frame, `logic_frame` at each).
+  A script with times in ms never reaches the same place deep in a race: let the player
+  record the way there.
 - `<PREFIX>_NO_VIDEO=1`: videos end at once.
 - `<PREFIX>_BACKGROUND=1`: no start window, the game's window on a monitor other than the
   main one and without taking the focus, so you keep working while tests run.
@@ -268,7 +273,10 @@ and the hook's autopilot never took a step (`256 / 0x114 = 0`). Instead
 1. **Fixed logic.** Find the game loop (reads the clock, waits for the frame) and call
    `LogicClock::frame` at the start of every logic frame (a hook on the clock function, only
    from the loop: check the return address). The game's clock then moves exactly one frame
-   per pass. With that the game runs like the original. **Test first**, then go on.
+   per pass. With that the game runs like the original. Call `input_clock::logic_frame` there
+   too (and `input_clock::start` at a level's first frame), and keep every clock the logic
+   reads on that grid (Ignition: its ms clock in the race), or replays diverge. **Test first**,
+   then go on.
 2. **Find the drawing part of the loop.** What is logic, what is drawing? Often they are mixed
    (Nuclear Strike: one pass moves the objects of a tile, the next draws them). Drawing code
    sometimes does logic too (a rotor keeps turning while it is drawn).

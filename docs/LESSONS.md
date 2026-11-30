@@ -627,6 +627,11 @@ From future_rust_cop's port (2026-11-24; the kit does not run there yet):
   heap failed at random (`platform::thread_stack`, from future_rust_cop).
 - Replay a recording (`<PREFIX>_RECORD`) with exactly the settings it was made with: another
   window size or renderer switch makes the replay diverge and a savestate not match.
+- A logic rate that is not a whole number of ms (36 Hz: 27.78 ms) and game code that counts
+  whole ticks from a ms clock: some frames get two ticks, the next none (Ignition's trains
+  moved twice, then stood, and jerked back and forth between interpolated pictures). Keep such
+  a counter's fraction halfway between whole ticks before each frame; never set it outright,
+  it may hold a wait (the trains' after the countdown).
 - Things tested by hand (cheat keys, comparison switches) must work without an
   environment variable: a Cargo feature (`cheats`, never in a release), a menu box or the
   registry. Environment variables are for scripted tests only.
