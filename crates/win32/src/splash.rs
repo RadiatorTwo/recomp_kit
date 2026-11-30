@@ -3,10 +3,17 @@
 //! stderr too. Windows: a plain Win32 window on its own thread, so it keeps answering while we
 //! work. Linux: winit allows one event loop a process, and the game's window needs it, so the
 //! window is a second fcop process (`fcop --splash`) that reads the texts from its stdin.
-//! None with <PREFIX>_BATCH set (tests).
+//! None with <PREFIX>_BATCH or <PREFIX>_BACKGROUND set (tests).
+
+/// <PREFIX>_BACKGROUND=1 (test runs): no start window, the game's window on a monitor other
+/// than the main one and without taking the focus, so the user can keep working.
+pub fn background() -> bool {
+    recomp::config::env("BACKGROUND").is_some()
+}
 
 #[cfg(windows)]
 mod win {
+    use super::background;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::thread::JoinHandle;
@@ -31,7 +38,7 @@ mod win {
 
     pub fn show() {
         let mut t = THREAD.lock().unwrap();
-        if t.is_some() || recomp::config::env("BATCH").is_some() {
+        if t.is_some() || recomp::config::env("BATCH").is_some() || background() {
             return;
         }
         let (ready, wait) = std::sync::mpsc::channel();
@@ -233,6 +240,7 @@ mod win {
 
 #[cfg(unix)]
 mod unix {
+    use super::background;
     use crate::platform::dialog::draw::{glyph, text_width};
     use crate::platform::gl::Gl;
     use std::io::Write;
@@ -252,7 +260,7 @@ mod unix {
 
     pub fn show() {
         let mut w = WAITER.lock().unwrap();
-        if w.is_some() || recomp::config::env("BATCH").is_some() {
+        if w.is_some() || recomp::config::env("BATCH").is_some() || background() {
             return;
         }
         if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {

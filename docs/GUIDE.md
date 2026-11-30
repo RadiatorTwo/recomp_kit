@@ -148,6 +148,8 @@ name the function).
 - `<PREFIX>_RECORD=file.txt`: record your own input and play it back later with
   `INPUT=@file.txt`. F11 sets a mark with a screenshot.
 - `<PREFIX>_NO_VIDEO=1`: videos end at once.
+- `<PREFIX>_BACKGROUND=1`: no start window, the game's window on a monitor other than the
+  main one and without taking the focus, so you keep working while tests run.
 
 **Done when** a script leads into the first level the same way every time.
 

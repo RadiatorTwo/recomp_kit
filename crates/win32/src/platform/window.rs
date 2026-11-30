@@ -1356,18 +1356,35 @@ impl App {
                     .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
             })
             .or_else(super::display::chosen);
+        // <PREFIX>_BACKGROUND (tests): on a monitor other than the main one, not activated
+        let background = crate::splash::background();
+        let away = background.then(|| other_monitor(el)).flatten();
         let attrs = Window::default_attributes().with_title(title);
         let attrs = attrs.with_fullscreen(
-            super::display::fullscreen().then_some(winit::window::Fullscreen::Borderless(None)),
+            super::display::fullscreen()
+                .then_some(winit::window::Fullscreen::Borderless(away.clone())),
         );
         let attrs = match size {
             Some((w, h)) => attrs.with_inner_size(winit::dpi::PhysicalSize::new(w, h)),
             None => attrs.with_inner_size(LogicalSize::new(1280.0, 960.0)),
         };
+        let attrs = match &away {
+            Some(m) => {
+                let (p, s) = (m.position(), m.size());
+                let (w, h) = size.unwrap_or((1280, 960));
+                let x = p.x + (s.width as i32 - w as i32).max(0) / 2;
+                let y = p.y + (s.height as i32 - h as i32).max(0) / 2;
+                attrs.with_position(PhysicalPosition::new(x, y))
+            }
+            None => attrs,
+        };
+        let attrs = attrs.with_active(!background);
         let (win, gl) = Gl::new(el, attrs);
         // to the front, while our start window still has the foreground (Windows lets only the
         // foreground's process bring a window forward)
-        win.focus_window();
+        if !background {
+            win.focus_window();
+        }
         self.window = Some(win);
         crate::splash::close();
         start_present(&gl);
@@ -1657,4 +1674,10 @@ fn vk_of(k: KeyCode) -> Option<(u8, u8)> {
         Pause => (0x13, 0x45),
         _ => return None,
     })
+}
+
+/// A monitor other than the main one (<PREFIX>_BACKGROUND), none with only one.
+fn other_monitor(el: &ActiveEventLoop) -> Option<winit::monitor::MonitorHandle> {
+    let main = el.primary_monitor();
+    el.available_monitors().find(|m| Some(m) != main.as_ref())
 }
