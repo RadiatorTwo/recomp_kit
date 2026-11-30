@@ -36,6 +36,11 @@ White. Most apply to any game of that time. Add new ones here.
   a wait it takes nothing (a semaphore taken there stayed with the dead thread); its mutexes
   are abandoned (WAIT_ABANDONED), its handle is signalled. Hangs that come only sometimes at
   closing: `<PREFIX>_WATCH=1` shows each thread's last import and what it waits for.
+- `hold_turn` (a picture drawn between logic frames, its static data put back after it) must
+  hold through host waits too: the picture's buffer swap paced in `without_turn`, which gave
+  the turn away. Motorhead 1.0's sound timer then ran inside the picture, the put-back
+  restored its "mixing" lock as taken, and the game never mixed again (the race silent).
+  `without_turn` keeps a held turn.
 - Loop heads must not call into the host while nothing can change: with a lower thread
   waiting, `rt_yield` ran at every loop head (4.5 million calls a second, ~3% of the game
   thread). The holder clears `POLL` while its slice lasts or it holds the turn; waiters wait
@@ -617,6 +622,19 @@ From future_rust_cop's port (2026-11-24; the kit does not run there yet):
 - Things tested by hand (cheat keys, comparison switches) must work without an
   environment variable: a Cargo feature (`cheats`, never in a release), a menu box or the
   registry. Environment variables are for scripted tests only.
+- DirectSound with DSSCL_WRITEPRIMARY: the game mixes itself into the primary buffer (Motorhead
+  1.0, a block of 4 KB from a 40 ms timer). The primary buffer then gets memory (64 KB) and is
+  played like a looping buffer; such a mix is quiet (eight voices added into 16 bits without
+  limiting): played 3x louder, peaks rounded off.
+- The mixer: games walk the speakers' sources (mixerGetLineInfo by destination, then by
+  source index) for "wave out" (sounds) and "compact disc" (music), or ask by component type.
+  With only a CD line Motorhead's sound and music options did nothing.
+- Another build of the same game (not just linked again: nine months earlier, functions
+  changed, in the same link order): `rtools vermatch` pairs functions (equal, then by what
+  aligned instructions call and use, then the gaps between pairs in link order by
+  similarity) and takes pairs found by hand (`--pairs`, arrays with a length). Data addresses
+  from its votes can be a field off: check each one a hook uses. Enable hooks per version
+  only after checking the function there (`ver::name`).
 - A game may write into a folder its own setup made empty (Motorhead's HiScores after a race):
   our setup copies files, so empty folders are missing. `CreateFileA` makes a missing folder
   inside the game folder when it writes (`kernel32::inside`), and logs every file opened for

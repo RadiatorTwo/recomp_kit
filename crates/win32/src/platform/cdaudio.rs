@@ -466,29 +466,60 @@ pub fn aux_set_volume(c: &mut Cpu) -> u32 {
     0
 }
 
-// ---- the mixer: one line, CD audio, with a volume control (from rustschweine) ----------------
+// ---- the mixer: speakers with two sources, wave out and CD audio, each with a volume ---------
 //
-// Games open mixer 0, find the line of component type "compact disc", take its volume control
-// (0...65535) and set it from their music volume option.
+// Games open mixer 0 and find a source line by its component type ("compact disc": the music's
+// volume; rustschweine, Motorhead) or by going through the speakers' sources (Motorhead 1.0:
+// "wave out" for its sounds, "compact disc" for its music), take its volume control
+// (0...65535) and set it from their volume options.
 
 const MIXERR_INVALLINE: u32 = 1024;
 const MIXERR_INVALCONTROL: u32 = 1025;
+const MIXERLINE_COMPONENTTYPE_DST_SPEAKERS: u32 = 4;
 const MIXERLINE_COMPONENTTYPE_SRC_COMPACTDISC: u32 = 0x1005;
+const MIXERLINE_COMPONENTTYPE_SRC_WAVEOUT: u32 = 0x1008;
 const MIXERCONTROL_CONTROLTYPE_VOLUME: u32 = 0x5003_0001;
 const MIXER_HANDLE: u32 = 0x4d58;
-const LINE: u32 = 1;
-const CONTROL: u32 = 1;
+/// The speakers' line id (destination 0, as Windows numbers them).
+const SPEAKERS: u32 = 0xffff_0000;
 
-/// The volume control's value, 0...65535. It starts full and is not kept: the game reads it
-/// at start as the music's share (0x4398e0: value / 655 as a percentage), then sets it to
-/// master volume x that share x its fades (0x43e060: fading out to 0 while a mission loads),
-/// and puts the start value back when it quits. A kept value would keep a fade (or a crash's
-/// last value) and mute the music from then on.
-static VOLUME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xffff);
-
-fn volume() -> u32 {
-    VOLUME.load(std::sync::atomic::Ordering::Relaxed)
+/// A source of the speakers: its line id (its volume control's id too), component type and
+/// names.
+struct Source {
+    id: u32,
+    kind: u32,
+    short: &'static str,
+    name: &'static str,
+    control: &'static str,
 }
+
+/// The speakers' sources, by index: wave out (the sounds), CD audio (the music).
+const SOURCES: [Source; 2] = [
+    Source {
+        id: 2,
+        kind: MIXERLINE_COMPONENTTYPE_SRC_WAVEOUT,
+        short: "Wave",
+        name: "Wave",
+        control: "Wave Volume",
+    },
+    Source {
+        id: 1,
+        kind: MIXERLINE_COMPONENTTYPE_SRC_COMPACTDISC,
+        short: "CD",
+        name: "CD Audio",
+        control: "CD Volume",
+    },
+];
+
+/// The volume controls' values (by `SOURCES`' index), 0...65535. They start full and are not
+/// kept: a game reads the value at start as its share (rustschweine 0x4398e0: value / 655 as a
+/// percentage), then sets it to master volume x that share x its fades (0x43e060: fading out to
+/// 0 while a mission loads), and puts the start value back when it quits. A kept value would
+/// keep a fade (or a crash's last value) and mute the music from then on.
+static VOLUMES: [std::sync::atomic::AtomicU32; 2] = [
+    std::sync::atomic::AtomicU32::new(0xffff),
+    std::sync::atomic::AtomicU32::new(0xffff),
+];
 
 fn put_str(p: u32, max: u32, s: &str) {
     let m = mem();
@@ -525,29 +556,68 @@ pub fn mixer_get_dev_caps(c: &mut Cpu) -> u32 {
     0
 }
 
-/// mixerGetLineInfoA(handle, MIXERLINEA*, flags): the CD audio line, whatever is asked.
+/// mixerGetLineInfoA(handle, MIXERLINEA*, flags): the speakers (destination 0) or one of their
+/// sources (by index, line id or component type).
 pub fn mixer_get_line_info(c: &mut Cpu) -> u32 {
     let (p, flags) = (arg(c, 1), arg(c, 2));
     let m = mem();
-    // by component type (3): only the CD's
-    if flags & 0xf == 3 && m.rd32(p + 0x18) != MIXERLINE_COMPONENTTYPE_SRC_COMPACTDISC {
-        return MIXERR_INVALLINE;
-    }
+    let by = |f: &dyn Fn(&Source) -> bool| SOURCES.iter().find(|s| f(s));
+    // None: the speakers
+    let source = match flags & 0xf {
+        // a destination by index
+        0 if m.rd32(p + 4) == 0 => None,
+        // a source by index
+        1 if m.rd32(p + 4) == 0 => match SOURCES.get(m.rd32(p + 8) as usize) {
+            Some(s) => Some(s),
+            None => return MIXERR_INVALLINE,
+        },
+        // by line id
+        2 if m.rd32(p + 0xc) == SPEAKERS => None,
+        2 => match by(&|s| s.id == m.rd32(p + 0xc)) {
+            Some(s) => Some(s),
+            None => return MIXERR_INVALLINE,
+        },
+        // by component type
+        3 if m.rd32(p + 0x18) == MIXERLINE_COMPONENTTYPE_DST_SPEAKERS => None,
+        3 => match by(&|s| s.kind == m.rd32(p + 0x18)) {
+            Some(s) => Some(s),
+            None => return MIXERR_INVALLINE,
+        },
+        _ => return MIXERR_INVALLINE,
+    };
     m.slice(p + 4, 0xa8 - 4).fill(0);
-    m.wr32(p + 0xc, LINE);
     m.wr32(p + 0x10, 1); // active
-    m.wr32(p + 0x18, MIXERLINE_COMPONENTTYPE_SRC_COMPACTDISC);
     m.wr32(p + 0x1c, 2); // channels
-    m.wr32(p + 0x24, 1); // controls
-    put_str(p + 0x28, 16, "CD");
-    put_str(p + 0x38, 64, "CD Audio");
+    match source {
+        None => {
+            m.wr32(p + 0xc, SPEAKERS);
+            m.wr32(p + 0x18, MIXERLINE_COMPONENTTYPE_DST_SPEAKERS);
+            m.wr32(p + 0x20, SOURCES.len() as u32); // connections
+            put_str(p + 0x28, 16, "Speakers");
+            put_str(p + 0x38, 64, "Speakers");
+        }
+        Some(s) => {
+            let index = SOURCES.iter().position(|x| x.id == s.id).unwrap();
+            m.wr32(p + 8, index as u32);
+            m.wr32(p + 0xc, s.id);
+            m.wr32(p + 0x18, s.kind);
+            m.wr32(p + 0x24, 1); // controls
+            put_str(p + 0x28, 16, s.short);
+            put_str(p + 0x38, 64, s.name);
+        }
+    }
     0
 }
 
-/// mixerGetLineControlsA(handle, MIXERLINECONTROLSA*, flags): the volume control.
+/// mixerGetLineControlsA(handle, MIXERLINECONTROLSA*, flags): a source's volume control (all
+/// of its line's, one by id or one by type).
 pub fn mixer_get_line_controls(c: &mut Cpu) -> u32 {
     let (p, flags) = (arg(c, 1), arg(c, 2));
     let m = mem();
+    // the line's id (all, by type) or the control's (by id): the same here
+    let Some(s) = SOURCES.iter().find(|s| s.id == m.rd32(p + 4)) else {
+        return MIXERR_INVALCONTROL;
+    };
     // one by type (2): only the volume
     if flags & 0xf == 2 && m.rd32(p + 8) != MIXERCONTROL_CONTROLTYPE_VOLUME {
         return MIXERR_INVALCONTROL;
@@ -558,43 +628,59 @@ pub fn mixer_get_line_controls(c: &mut Cpu) -> u32 {
     }
     m.slice(ctl, 0x94).fill(0);
     m.wr32(ctl, 0x94);
-    m.wr32(ctl + 4, CONTROL);
+    m.wr32(ctl + 4, s.id);
     m.wr32(ctl + 8, MIXERCONTROL_CONTROLTYPE_VOLUME);
     m.wr32(ctl + 0xc, 1); // uniform
     put_str(ctl + 0x14, 16, "Volume");
-    put_str(ctl + 0x24, 64, "CD Volume");
+    put_str(ctl + 0x24, 64, s.control);
     m.wr32(ctl + 0x68, 0xffff); // maximum
     m.wr32(ctl + 0x7c, 0x10000); // steps
     0
 }
 
-/// mixerGetControlDetailsA(handle, MIXERCONTROLDETAILS*, flags): the volume, per channel.
+/// The volume control with this id: its index in `SOURCES`.
+fn control(id: u32) -> Option<usize> {
+    SOURCES.iter().position(|s| s.id == id)
+}
+
+/// mixerGetControlDetailsA(handle, MIXERCONTROLDETAILS*, flags): a volume, per channel.
 pub fn mixer_get_control_details(c: &mut Cpu) -> u32 {
     let p = arg(c, 1);
     let m = mem();
+    let Some(k) = control(m.rd32(p + 4)) else {
+        return MIXERR_INVALCONTROL;
+    };
     let (n, values) = (m.rd32(p + 8).max(1), m.rd32(p + 0x14));
-    let v = volume();
-    for k in 0..n.min(2) {
-        m.wr32(values + 4 * k, v);
+    let v = VOLUMES[k].load(std::sync::atomic::Ordering::Relaxed);
+    for i in 0..n.min(2) {
+        m.wr32(values + 4 * i, v);
     }
     0
 }
 
-/// mixerSetControlDetails(handle, MIXERCONTROLDETAILS*, flags): the volume (both channels'
-/// average when given two).
+/// mixerSetControlDetails(handle, MIXERCONTROLDETAILS*, flags): a volume (both channels'
+/// average when given two), the sounds' or the music's.
 pub fn mixer_set_control_details(c: &mut Cpu) -> u32 {
     let p = arg(c, 1);
     let m = mem();
+    let Some(k) = control(m.rd32(p + 4)) else {
+        return MIXERR_INVALCONTROL;
+    };
     let (n, values) = (m.rd32(p + 8).clamp(1, 2), m.rd32(p + 0x14));
     let v = ((0..n)
-        .map(|k| m.rd32(values + 4 * k).min(0xffff))
+        .map(|i| m.rd32(values + 4 * i).min(0xffff))
         .sum::<u32>()
         / n)
         .min(0xffff);
-    VOLUME.store(v, std::sync::atomic::Ordering::Relaxed);
+    VOLUMES[k].store(v, std::sync::atomic::Ordering::Relaxed);
     if super::trace_api() {
-        log!("CD volume {v:#x}");
+        log!("{} {v:#x}", SOURCES[k].control);
     }
-    super::dsound::cd_volume(v as f32 / 65535.0);
+    let gain = v as f32 / 65535.0;
+    if SOURCES[k].kind == MIXERLINE_COMPONENTTYPE_SRC_WAVEOUT {
+        super::dsound::wave_volume(gain);
+    } else {
+        super::dsound::cd_volume(gain);
+    }
     0
 }

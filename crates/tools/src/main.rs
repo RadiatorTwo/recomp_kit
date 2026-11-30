@@ -12,6 +12,7 @@
 //! rtools iscab    <data1.hdr|data1.cab> [--extract <dir>]   an InstallShield 5/6 cabinet's files
 //! rtools movie    <file.mpg> [out dir]      decode an MPEG-1 movie (frames.rgb, audio.raw)
 //! rtools vermap   <reference exe> <other exe> <functions.json>   address map between versions
+//! rtools vermatch <reference exe> <other exe> [--seeds <file>]   the same, function by function
 //!
 //! options: --functions <functions.json>     function list (a Ghidra export; default: found)
 //!          --symbols <symbols.txt>          names for addresses
@@ -21,6 +22,7 @@
 //! Addresses are hexadecimal.
 
 mod vermap;
+mod vermatch;
 
 use recomp::discover::{Code, Program};
 use recomp::image::{Image, named, symbols};
@@ -112,9 +114,10 @@ fn main() {
         Some("iscab") => iscab(&args),
         Some("movie") => movie(&args),
         Some("vermap") => vermap::run(&args),
+        Some("vermatch") => vermatch::run(&args),
         _ => {
             eprintln!(
-                "usage: rtools imports|missing|dis|at|smc|dialogs|iso|iscab|movie|vermap ... (see the source's head)"
+                "usage: rtools imports|missing|dis|at|smc|dialogs|iso|iscab|movie|vermap|vermatch ... (see the source's head)"
             );
             std::process::exit(2);
         }

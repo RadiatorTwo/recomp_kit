@@ -9,16 +9,27 @@ use recomp::image::Image;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-struct Ins {
-    ip: u32,
-    len: u32,
-    key: u64,
+pub(crate) struct Ins {
+    pub ip: u32,
+    pub len: u32,
+    pub key: u64,
     /// absolute addresses in the instruction (displacement, immediate) and a branch target
-    addrs: Vec<u32>,
+    pub addrs: Vec<u32>,
 }
 
 /// The image's address range (set from the reference EXE).
 static RANGE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+
+/// Set the image's address range from the reference EXE.
+pub(crate) fn set_range(us: &Image) {
+    let end = us
+        .sections
+        .iter()
+        .map(|s| s.va + s.vsize.max(s.rsize))
+        .max()
+        .unwrap_or(us.base);
+    let _ = RANGE.set((us.base, end + 0x10000));
+}
 
 fn in_image(v: u32) -> bool {
     let (lo, hi) = *RANGE.get().unwrap();
@@ -26,14 +37,27 @@ fn in_image(v: u32) -> bool {
 }
 
 fn decode(img: &Image) -> Vec<Ins> {
-    let t = img.sections.iter().find(|s| s.name == ".text").unwrap();
-    let bytes = img.read(t.va, t.vsize as usize).unwrap();
-    let mut d = Decoder::with_ip(32, &bytes, t.va as u64, DecoderOptions::NONE);
+    // the code section: .text, or Watcom's BEGTEXT / AUTO (the first executable one)
+    let t = img
+        .sections
+        .iter()
+        .find(|s| s.name == ".text")
+        .or_else(|| img.sections.iter().find(|s| s.exec))
+        .unwrap();
+    decode_range(img, t.va, t.va + t.vsize)
+}
+
+/// The instructions from `lo` to `hi`, decoded straight on, with their keys (the bytes with
+/// the addresses in them masked out).
+pub(crate) fn decode_range(img: &Image, lo: u32, hi: u32) -> Vec<Ins> {
+    let base = lo;
+    let bytes = img.read(lo, (hi - lo) as usize).unwrap();
+    let mut d = Decoder::with_ip(32, &bytes, lo as u64, DecoderOptions::NONE);
     let mut out = Vec::new();
     let mut i = Instruction::default();
     while d.can_decode() {
         d.decode_out(&mut i);
-        let off = (i.ip() as u32 - t.va) as usize;
+        let off = (i.ip() as u32 - base) as usize;
         let len = i.len();
         let mut b = bytes[off..off + len].to_vec();
         let c = d.get_constant_offsets(&i);
@@ -93,13 +117,7 @@ pub fn run(a: &[String]) {
     let us = Image::load(Path::new(&a[1])).unwrap();
     let ot = Image::load(Path::new(&a[2])).unwrap();
     let functions = std::fs::read_to_string(&a[3]).expect("functions.json");
-    let end = us
-        .sections
-        .iter()
-        .map(|s| s.va + s.vsize.max(s.rsize))
-        .max()
-        .unwrap_or(us.base);
-    let _ = RANGE.set((us.base, end + 0x10000));
+    set_range(&us);
     let (u, g) = (decode(&us), decode(&ot));
     eprintln!("{} / {} instructions", u.len(), g.len());
 
@@ -188,6 +206,7 @@ pub fn run(a: &[String]) {
         .sections
         .iter()
         .find(|s| s.name == ".text")
+        .or_else(|| us.sections.iter().find(|s| s.exec))
         .map(|s| s.va + s.vsize)
         .unwrap();
     let mut conflict = 0;

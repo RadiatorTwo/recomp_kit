@@ -117,14 +117,18 @@ impl Voice {
         }
     }
 
-    /// Mix into interleaved stereo frames at `out_rate`, advancing the position.
-    fn mix(&mut self, out: &mut [[f32; 2]], out_rate: u32) {
+    /// Mix into interleaved stereo frames at `out_rate` times `wave` (the mixer's wave volume),
+    /// advancing the position.
+    fn mix(&mut self, out: &mut [[f32; 2]], out_rate: u32, wave: f32) {
         let frames = self.frames();
-        if !self.playing || self.primary || frames == 0 {
+        // the primary buffer is heard only when the game writes it (DSSCL_WRITEPRIMARY)
+        if !self.playing || self.data == 0 || frames == 0 {
             return;
         }
-        let gain = 10f32.powf(self.volume.clamp(-10000, 0) as f32 / 2000.0);
+        let gain = 10f32.powf(self.volume.clamp(-10000, 0) as f32 / 2000.0) * wave;
         let (mut gl, mut gr) = (gain, gain);
+        // a game's own mix: louder, its peaks rounded off
+        let own = self.primary;
         if self.pan > 0 {
             gl *= 10f32.powf(-self.pan.min(10000) as f32 / 2000.0);
         } else if self.pan < 0 {
@@ -143,7 +147,12 @@ impl Voice {
             };
             for (ch, g) in [(0, gl), (1, gr)] {
                 let (a, b) = (self.sample(i, ch), self.sample(next, ch));
-                o[ch as usize] += (a + (b - a) * frac) * g;
+                let x = a + (b - a) * frac;
+                o[ch as usize] += if own {
+                    soft(x * PRIMARY_GAIN) * g
+                } else {
+                    x * g
+                };
             }
             self.pos += step;
             if self.pos >= frames as f64 {
@@ -159,6 +168,22 @@ impl Voice {
     }
 }
 
+/// How much louder a game's own mix in the primary buffer is played: Motorhead 1.0 adds its
+/// eight voices into 16 bits without limiting, so each is quiet (its sounds were far under the
+/// CD music).
+const PRIMARY_GAIN: f32 = 3.0;
+
+/// Rounds off what goes beyond 0.8 (stays under 1).
+fn soft(x: f32) -> f32 {
+    let a = x.abs();
+    if a <= 0.8 {
+        x
+    } else {
+        let over = a - 0.8;
+        (0.8 + 0.2 * over / (over + 0.2)).copysign(x)
+    }
+}
+
 struct Mixer {
     voices: BTreeMap<u32, Voice>,
     /// sample data blocks and how many buffers (duplicates included) use each
@@ -170,6 +195,8 @@ struct Mixer {
     /// CD audio (`cdaudio.rs`), and its volume (0...1)
     cd: Option<Cd>,
     cd_gain: f32,
+    /// the mixer's wave volume (0...1): the DirectSound buffers'
+    wave_gain: f32,
     out_rate: u32,
     started: bool,
 }
@@ -181,6 +208,7 @@ static MIX: Mutex<Mixer> = Mutex::new(Mixer {
     stream: None,
     cd: None,
     cd_gain: 1.0,
+    wave_gain: 1.0,
     out_rate: 44100,
     started: false,
 });
@@ -233,6 +261,11 @@ pub fn cd_pause(paused: bool) {
     if let Some(c) = &mut mixer().cd {
         c.paused = paused;
     }
+}
+
+/// The DirectSound buffers' volume (the mixer's wave volume), 0...1.
+pub fn wave_volume(v: f32) {
+    mixer().wave_gain = v.clamp(0.0, 1.0);
 }
 
 /// The CD audio's volume, 0...1.
@@ -353,12 +386,12 @@ fn mixer() -> MutexGuard<'static, Mixer> {
 impl Mixer {
     fn mix(&mut self, out: &mut [[f32; 2]]) {
         out.fill([0.0; 2]);
-        let rate = self.out_rate;
+        let (rate, wave) = (self.out_rate, self.wave_gain);
         for v in self.voices.values_mut() {
-            v.mix(out, rate);
+            v.mix(out, rate, wave);
         }
         if let Some(w) = &mut self.wave {
-            w.mix(out, rate);
+            w.mix(out, rate, wave);
             if !w.playing {
                 self.wave = None;
             }
@@ -465,6 +498,16 @@ fn ds_query_interface(c: &mut Cpu) -> u32 {
     E_NOINTERFACE
 }
 
+/// SetCooperativeLevel's last level was DSSCL_WRITEPRIMARY.
+static WRITE_PRIMARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The size of a primary buffer the game writes (a sound card's: 64 KB).
+pub const PRIMARY_BYTES: u32 = 0x1_0000;
+
+fn ds_set_cooperative_level(c: &mut Cpu) -> u32 {
+    WRITE_PRIMARY.store(arg(c, 2) == 4, std::sync::atomic::Ordering::Relaxed);
+    OK
+}
+
 fn ds_create_sound_buffer(c: &mut Cpu) -> u32 {
     let (desc, out) = (arg(c, 1), arg(c, 2));
     let m = mem();
@@ -482,8 +525,16 @@ fn ds_create_sound_buffer(c: &mut Cpu) -> u32 {
     if !primary && (bytes == 0 || wfx == 0) {
         return DSERR_INVALIDPARAM;
     }
-    let data = if primary { 0 } else { alloc(bytes) };
-    if !primary && fmt.bits == 8 {
+    // with DSSCL_WRITEPRIMARY the game mixes itself into the primary buffer (Motorhead 1.0):
+    // it gets memory, played like a looping secondary buffer
+    let write_primary = primary && WRITE_PRIMARY.load(std::sync::atomic::Ordering::Relaxed);
+    let bytes = if write_primary { PRIMARY_BYTES } else { bytes };
+    let data = if primary && !write_primary {
+        0
+    } else {
+        alloc(bytes)
+    };
+    if data != 0 && fmt.bits == 8 {
         m.slice(data, bytes as usize).fill(0x80);
     }
     let obj = com_new(BUFFER, 0);
@@ -559,7 +610,11 @@ static DSOUND: &[Import] = &[
         3,
         ds_duplicate_sound_buffer,
     ),
-    ("IDirectSound::SetCooperativeLevel", 3, ok),
+    (
+        "IDirectSound::SetCooperativeLevel",
+        3,
+        ds_set_cooperative_level,
+    ),
     ("IDirectSound::Compact", 1, ok),
     ("IDirectSound::GetSpeakerConfig", 2, ds_get_speaker_config),
     ("IDirectSound::SetSpeakerConfig", 2, ok),
@@ -754,6 +809,17 @@ fn b_set_format(c: &mut Cpu) -> u32 {
     with_voice(c, |v, _| {
         if v.primary && p != 0 {
             v.fmt = Format::read(p);
+            if v.data != 0 {
+                log!(
+                    "dsound: the game writes the primary buffer: {} Hz, {} channels, {} bits",
+                    v.fmt.rate,
+                    v.fmt.channels,
+                    v.fmt.bits
+                );
+                let fill = if v.fmt.bits == 8 { 0x80 } else { 0 };
+                mem().slice(v.data, v.bytes as usize).fill(fill);
+                v.pos = 0.0;
+            }
         }
         OK
     })

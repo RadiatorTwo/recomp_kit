@@ -31,6 +31,13 @@ impl Us {
 static MAP: OnceLock<Vec<(u32, i32)>> = OnceLock::new();
 /// the starts and ends of what the version that runs has not (functions taken out)
 static GONE: OnceLock<Vec<(u32, bool)>> = OnceLock::new();
+/// the name of the version that runs
+static NAME: OnceLock<&'static str> = OnceLock::new();
+
+/// The name of the version that runs (empty before `select`).
+pub fn name() -> &'static str {
+    NAME.get().copied().unwrap_or("")
+}
 
 /// The version with this SHA-256 (lower-case hex), if it is one of `versions`.
 pub fn known<'a>(versions: &'a [Version], sha256: &str) -> Option<&'a Version> {
@@ -73,6 +80,7 @@ pub fn select(v: &Version) {
             }
         }
     }
+    let _ = NAME.set(v.name);
     let _ = MAP.set(runs);
     let _ = GONE.set(gone);
     if v.map.is_some() {

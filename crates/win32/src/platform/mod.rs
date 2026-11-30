@@ -702,9 +702,12 @@ pub fn my_thread() -> std::sync::Arc<GuestThread> {
     MY_THREAD.with(|t| t.clone())
 }
 
-/// Run host code that waits (a sleep) from a hook, with the turn handed over meanwhile.
+/// Run host code that waits (a sleep) from a hook, with the turn handed over meanwhile; not
+/// while the turn is held (`hold_turn`: a picture between frames, whose buffer swap paces
+/// here; Motorhead 1.0's sound timer ran inside it, its changes were put back with the
+/// picture's and its lock stayed taken: no more sound).
 pub fn without_turn<R>(f: impl FnOnce() -> R) -> R {
-    let held = HELD.get();
+    let held = HELD.get() && !HOLD.get();
     if held {
         turn_give();
     }
