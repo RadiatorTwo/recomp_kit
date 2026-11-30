@@ -51,7 +51,9 @@ EXE's function list belongs in the game's repository, not here).
 - `crates/recomp`: the core, no game and no Windows in it.
   - `image.rs` PE images (sections with an `exec` flag: `Image::is_code`; imports, exports,
     resources, `rebase`, `combine` for DLLs, `patch` (code bytes changed before compiling,
-    old bytes checked: `Game::code_patches`)), `load_functions(json)`, `set_symbols(txt)`.
+    old bytes checked: `Game::code_patches`), `relocated` (the words .reloc names: the only
+    pointers discovery takes when there are any), `mark_code` (assembly in a data section:
+    `Game::code_in_data`, `rtools --code`)), `load_functions(json)`, `set_symbols(txt)`.
   - `discover.rs` the code: functions from a list (`Program::build`) plus extra entries;
     `find_functions(code, seeds)` without a list; jump tables end decoding (`table_bytes`).
   - `lift.rs`, `lift/x87.rs` x86 -> Cranelift IR; `unsupported()` checks an instruction.
@@ -104,6 +106,6 @@ EXE's function list belongs in the game's repository, not here).
 
 - `cargo test --release --workspace` (snippet tests of the lifter, x87, SMC, discovery, images).
 - `rtools missing <FCopLAPD.exe> --functions ../future_rust_cop/data/functions.json`: 2176
-  functions, 0 unsupported (without `--functions`: 1778 found).
+  functions, 0 unsupported (without `--functions`: 1737 found).
 - fcop_plain with `FCOP_NO_VIDEO=1 FCOP_SHOT=... FCOP_INPUT="8000:click@484,303"`: main menu,
   then the first mission.

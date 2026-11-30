@@ -101,6 +101,9 @@ fn start() -> u32 {
     for (addr, old, new) in g.code_patches() {
         img.patch(addr, old, new).unwrap_or_else(|e| panic!("{e}"));
     }
+    for (lo, hi) in g.code_in_data() {
+        img.mark_code(lo, hi).unwrap_or_else(|e| panic!("{e}"));
+    }
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
     // the game's own DLLs, compiled with the EXE as one image

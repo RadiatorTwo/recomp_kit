@@ -65,12 +65,21 @@ game..." in the splash).
 The recompiler translates one function at a time. There are two ways:
 
 - **Without Ghidra** (the template's default): `find_functions` follows calls from the entry
-  point and looks for code addresses in data. For Future Cop that gives 1778 of 2176. Watcom
+  point and looks for code addresses in data. For Future Cop that gives 1737 of 2176. Watcom
   EXEs (sections BEGTEXT/DGROUP) work too (Motorhead: about 2200). With DLLs of the game
   (`Game::dlls`), `platform::module::seeds()` belong to the entry points.
 - **With Ghidra** (more exact, recommended once it gets serious): analyse the EXE in Ghidra,
   export the functions as JSON (`[{"addr": "0x401000", "size": 123, "name": "FUN_00401000"}, ...]`)
   to `data/functions.json` and use `load_functions(include_str!(...))` in `functions()`.
+
+An EXE with relocations (a .reloc section, as MSVC builds often have) names every word that
+holds an address: then only those words count as pointers, in data and in code. Without
+relocations every aligned word is tried.
+
+Some games keep hand-written assembly in a section that is not flagged executable (Ignition:
+a decoder in .data, a whole section `code` flagged as writable data). Give those ranges as
+`Game::code_in_data` (start, end): the section is split and the range compiled like the rest
+(`Image::mark_code`). `rtools` takes the same ranges as `--code <start>:<end>` (repeatable).
 
 To check: `rtools missing game_files\X\GAME.EXE` counts the functions and lists unsupported
 instructions. `rtools dis <exe> <address>` shows one function the way discovery sees it.
@@ -505,7 +514,10 @@ a player's report of "triggers do nothing" needs.
   name, like Recoil's `Westwood\RECOIL\Recoil3Dfx.exe`). A CD check that looks for a video file
   is better passed with `code_patches`, so the game also runs without videos (Recoil
   0x42e78a). CD music (`cdaudio.rs`): the .cue in the game folder, in `game_files` (2 levels
-  deep) or next to the program.
+  deep) or next to the program. The CD device answers `mciSendCommandA` and
+  `mciSendStringA` ("open cdaudio", "set cdaudio time format msf", "play cdaudio from .. to
+  ..", "status cdaudio ..."). The string form knows only the device type `cdaudio`, no
+  aliases.
 
 ## 10. Difference test and release
 
@@ -565,6 +577,8 @@ Environment variables only for scripted tests.
 ## When something hangs or crashes
 
 1. Crash: the message names the function and address → `rtools dis <exe> <address>`.
+   With `<PREFIX>_SAMPLE=1` the compiler keeps the guest places and the message also names
+   the guest instruction.
    "call to unknown address" with an address in the heap: the game jumps into code from its
    data files (Motorhead: fonts, sprites). Replace the game functions that jump there with
    hooks and interpret the loaded code (LESSONS, Discovery).

@@ -94,6 +94,12 @@ pub trait Game: Sync {
         Vec::new()
     }
 
+    /// Code among the data: (start, end) of hand-written assembly in a section that is not
+    /// executable (the linker put it there). Compiled like the rest (`Image::mark_code`).
+    fn code_in_data(&self) -> Vec<(u32, u32)> {
+        Vec::new()
+    }
+
     /// Game functions replaced by Rust functions (`rt::call_original` runs the original).
     fn hooks(&self) -> Vec<(u32, Hook)> {
         Vec::new()

@@ -321,3 +321,71 @@ fn far_call_is_no_function() {
         .collect();
     assert_eq!(found, vec![TEXT, f, g]);
 }
+
+/// An image with relocations: only the words .reloc names count as pointers. Two words in
+/// .data point at code; only the relocated one makes a function (the other is text or a
+/// number that happens to read like an address).
+#[test]
+fn relocations_name_the_pointers() {
+    let found = |relocs: bool| -> Vec<u32> {
+        let img = Image::parse(pe_with_pointers(relocs));
+        let mut code = Code::new(&img);
+        find_functions(&mut code, &[(img.entry, "entry".into())])
+            .into_iter()
+            .map(|f| f.0 - img.base)
+            .collect()
+    };
+    assert_eq!(found(true), [0x1000, 0x1010]);
+    assert_eq!(found(false), [0x1000, 0x1010, 0x1020], "without .reloc: every word");
+}
+
+/// Headers, .text at rva 0x1000 (three functions: `ret`, `mov eax, 1; ret`, `mov eax, 2;
+/// ret` at 0x1000, 0x1010, 0x1020), .data at 0x2000 (words pointing at the second and the
+/// third), .reloc at 0x3000 naming only the first word (or no relocation directory).
+fn pe_with_pointers(relocs: bool) -> Vec<u8> {
+    const BASE: u32 = 0x40_0000;
+    let mut d = vec![0u8; 0x800];
+    let put = |d: &mut Vec<u8>, at: usize, b: &[u8]| d[at..at + b.len()].copy_from_slice(b);
+    let w32 = |d: &mut Vec<u8>, at: usize, v: u32| d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let w16 = |d: &mut Vec<u8>, at: usize, v: u16| d[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    put(&mut d, 0, b"MZ");
+    let pe = 0x40;
+    w32(&mut d, 0x3c, pe as u32);
+    put(&mut d, pe, b"PE\0\0");
+    w16(&mut d, pe + 4, 0x14c);
+    w16(&mut d, pe + 6, 3);
+    w16(&mut d, pe + 20, 0xe0);
+    let opt = pe + 24;
+    w16(&mut d, opt, 0x10b);
+    w32(&mut d, opt + 16, 0x1000);
+    w32(&mut d, opt + 28, BASE);
+    if relocs {
+        w32(&mut d, opt + 136, 0x3000);
+        w32(&mut d, opt + 140, 12);
+    }
+    for (k, (name, rva, raw, flags)) in [
+        (".text", 0x1000, 0x200, 0x6000_0020u32),
+        (".data", 0x2000, 0x400, 0xc000_0040),
+        (".reloc", 0x3000, 0x600, 0x4200_0040),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let o = opt + 0xe0 + 40 * k;
+        put(&mut d, o, name.as_bytes());
+        w32(&mut d, o + 8, 0x200);
+        w32(&mut d, o + 12, rva);
+        w32(&mut d, o + 16, 0x200);
+        w32(&mut d, o + 20, raw);
+        w32(&mut d, o + 36, flags);
+    }
+    put(&mut d, 0x200, &[0xc3]);
+    put(&mut d, 0x210, &[0xb8, 1, 0, 0, 0, 0xc3]);
+    put(&mut d, 0x220, &[0xb8, 2, 0, 0, 0, 0xc3]);
+    w32(&mut d, 0x400, BASE + 0x1010);
+    w32(&mut d, 0x404, BASE + 0x1020);
+    w32(&mut d, 0x600, 0x2000);
+    w32(&mut d, 0x604, 12);
+    w16(&mut d, 0x608, 0x3000);
+    d
+}

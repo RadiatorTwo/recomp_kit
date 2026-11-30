@@ -228,6 +228,7 @@ pub const IMPORTS: &[Import] = &[
     ("MCIWndCreateA", -1, ret0),
     ("mixerGetID", 3, mixer_get_id),
     ("mciSendCommandA", 4, super::cdaudio::mci_send_command),
+    ("mciSendStringA", 4, super::cdaudio::mci_send_string),
     ("mciGetErrorStringA", 3, mci_get_error_string),
     ("auxGetNumDevs", 0, super::cdaudio::aux_get_num_devs),
     ("auxGetDevCapsA", 3, super::cdaudio::aux_get_dev_caps),

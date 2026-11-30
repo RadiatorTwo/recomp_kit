@@ -12,17 +12,16 @@
 //! rtools iscab    <data1.hdr|data1.cab> [--extract <dir>]   an InstallShield 5/6 cabinet's files
 //! rtools movie    <file.mpg> [out dir]      decode an MPEG-1 movie (frames.rgb, audio.raw)
 //! rtools vermap   <reference exe> <other exe> <functions.json>   address map between versions
-//! rtools vermatch <reference exe> <other exe> [--seeds <file>]   the same, function by function
 //!
 //! options: --functions <functions.json>     function list (a Ghidra export; default: found)
 //!          --symbols <symbols.txt>          names for addresses
 //!          --patch <address>:<variants>     an SMC patch table (smc)
+//!          --code <start>:<end>             code among the data (`Game::code_in_data`)
 //! ```
 //!
 //! Addresses are hexadecimal.
 
 mod vermap;
-mod vermatch;
 
 use recomp::discover::{Code, Program};
 use recomp::image::{Image, named, symbols};
@@ -60,7 +59,11 @@ fn plain(args: &[String]) -> Vec<String> {
 /// The EXE (with symbols when given) and its functions: from `--functions`, else found.
 fn load(args: &[String]) -> (Image, Vec<(u32, u32, String)>) {
     let p = plain(args);
-    let img = Image::load(Path::new(p.get(1).expect("path to the EXE"))).unwrap();
+    let mut img = Image::load(Path::new(p.get(1).expect("path to the EXE"))).unwrap();
+    for w in args.windows(2).filter(|w| w[0] == "--code") {
+        let (lo, hi) = w[1].split_once(':').expect("--code <start>:<end>");
+        img.mark_code(hex(lo), hex(hi)).unwrap_or_else(|e| panic!("{e}"));
+    }
     if let Some(s) = opt(args, "--symbols") {
         recomp::image::set_symbols(Box::leak(
             std::fs::read_to_string(s)
@@ -114,10 +117,9 @@ fn main() {
         Some("iscab") => iscab(&args),
         Some("movie") => movie(&args),
         Some("vermap") => vermap::run(&args),
-        Some("vermatch") => vermatch::run(&args),
         _ => {
             eprintln!(
-                "usage: rtools imports|missing|dis|at|smc|dialogs|iso|iscab|movie|vermap|vermatch ... (see the source's head)"
+                "usage: rtools imports|missing|dis|at|smc|dialogs|iso|iscab|movie|vermap ... (see the source's head)"
             );
             std::process::exit(2);
         }

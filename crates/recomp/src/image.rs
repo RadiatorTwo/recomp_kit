@@ -133,25 +133,20 @@ impl Image {
         )
     }
 
-    /// Move the image to another base: its relocations (.reloc, HIGHLOW entries) applied to
-    /// the file's bytes, the sections and the entry moved.
-    pub fn rebase(&mut self, base: u32) {
-        let delta = base.wrapping_sub(self.base);
-        let pe = le32(&self.data, 0x3c) as usize;
-        let (rva, size) = (
-            le32(&self.data, pe + 24 + 136),
-            le32(&self.data, pe + 24 + 140),
-        );
-        // file offset of a virtual address
-        let file = |img: &Image, a: u32| {
-            let s = img
-                .sections
-                .iter()
-                .find(|s| a >= s.va && a < s.va + s.rsize)?;
-            Some((s.raw + a - s.va) as usize)
+    /// The addresses of the words the relocations (.reloc, HIGHLOW entries) name: the places
+    /// that hold an address of the image (empty for an image without relocations).
+    pub fn relocated(&self) -> Vec<u32> {
+        // images built in memory (tests) may have no headers
+        let word = |o: usize| self.data.get(o..o + 4).map(|_| le32(&self.data, o));
+        let Some((rva, size)) = word(0x3c).and_then(|pe| {
+            let pe = pe as usize;
+            Some((word(pe + 24 + 136)?, word(pe + 24 + 140)?))
+        }) else {
+            return Vec::new();
         };
+        let mut at = Vec::new();
         let mut b = self.base + rva;
-        while b < self.base + rva + size {
+        while rva != 0 && b < self.base + rva + size {
             let (page, len) = (self.u32(b), self.u32(b + 4));
             if len < 8 {
                 break;
@@ -161,13 +156,28 @@ impl Image {
                     .read(b + k, 2)
                     .map_or(0, |e| u16::from_le_bytes([e[0], e[1]]));
                 if e >> 12 == 3 {
-                    if let Some(o) = file(self, self.base + page + (e & 0xfff) as u32) {
-                        let v = le32(&self.data, o).wrapping_add(delta);
-                        self.data[o..o + 4].copy_from_slice(&v.to_le_bytes());
-                    }
+                    at.push(self.base + page + (e & 0xfff) as u32);
                 }
             }
             b += len;
+        }
+        at
+    }
+
+    /// Move the image to another base: its relocations (.reloc, HIGHLOW entries) applied to
+    /// the file's bytes, the sections and the entry moved.
+    pub fn rebase(&mut self, base: u32) {
+        let delta = base.wrapping_sub(self.base);
+        for a in self.relocated() {
+            let o = self
+                .sections
+                .iter()
+                .find(|s| a >= s.va && a < s.va + s.rsize)
+                .map(|s| (s.raw + a - s.va) as usize);
+            if let Some(o) = o {
+                let v = le32(&self.data, o).wrapping_add(delta);
+                self.data[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            }
         }
         for s in &mut self.sections {
             s.va = s.va.wrapping_add(delta);
@@ -196,6 +206,36 @@ impl Image {
             entry: parts[0].entry,
             sections,
         }
+    }
+
+    /// Count `lo..hi` of a section that is not executable as code: hand-written assembly the
+    /// linker put among the data (Ignition's decoder at 0x499abc in .data). The section is
+    /// split into its part before, the code, and its part after (same names).
+    pub fn mark_code(&mut self, lo: u32, hi: u32) -> Result<(), String> {
+        let k = self
+            .sections
+            .iter()
+            .position(|s| !s.exec && lo >= s.va && hi <= s.va + s.rsize.min(s.vsize) && lo < hi)
+            .ok_or_else(|| format!("code at {lo:#x}..{hi:#x}: not in one data section's bytes"))?;
+        let s = self.sections.remove(k);
+        let part = |from: u32, to: u32, exec: bool| Section {
+            name: s.name.clone(),
+            va: from,
+            vsize: to - from,
+            raw: s.raw + (from - s.va),
+            rsize: s.rsize.saturating_sub(from - s.va).min(to - from),
+            exec,
+        };
+        let end = s.va + s.vsize.max(s.rsize);
+        let mut parts = vec![part(lo, hi, true)];
+        if lo > s.va {
+            parts.insert(0, part(s.va, lo, false));
+        }
+        if hi < end {
+            parts.push(part(hi, end, false));
+        }
+        self.sections.splice(k..k, parts);
+        Ok(())
     }
 
     /// Replaces the bytes at a virtual address (in a section's raw data) when they are `old`:

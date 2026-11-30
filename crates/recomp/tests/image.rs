@@ -155,3 +155,50 @@ fn watcom_sections() {
         ".bss is zeros"
     );
 }
+
+/// The words the relocations name: the instruction's operand and the pointer.
+#[test]
+fn relocated() {
+    let img = Image::parse(dll());
+    assert_eq!(img.relocated(), vec![BASE + 0x1005, BASE + 0x1010]);
+    let mut d = dll();
+    d[0x40 + 24 + 136..0x40 + 24 + 144].fill(0);
+    assert!(
+        Image::parse(d).relocated().is_empty(),
+        "no relocation directory"
+    );
+}
+
+/// Code among the data: the data section split in three, the middle part executable, the
+/// bytes where they were.
+#[test]
+fn mark_code() {
+    let mut img = Image::parse(dll());
+    img.mark_code(BASE + 0x2100, BASE + 0x2180).unwrap();
+    let names: Vec<(&str, u32, bool)> = img
+        .sections
+        .iter()
+        .map(|s| (s.name.as_str(), s.va - BASE, s.exec))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (".text", 0x1000, true),
+            (".edata", 0x2000, false),
+            (".edata", 0x2100, true),
+            (".edata", 0x2180, false),
+            (".reloc", 0x3000, false),
+        ]
+    );
+    assert!(!img.is_code(BASE + 0x20ff) && img.is_code(BASE + 0x2100));
+    assert!(img.is_code(BASE + 0x217f) && !img.is_code(BASE + 0x2180));
+    assert_eq!(img.exports()[1], (BASE + 0x1004, "Second".to_string()));
+    assert!(
+        img.mark_code(BASE + 0x1000, BASE + 0x1010).is_err(),
+        "already code"
+    );
+    assert!(
+        img.mark_code(BASE + 0x3100, BASE + 0x3300).is_err(),
+        "beyond the section"
+    );
+}

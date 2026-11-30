@@ -337,6 +337,14 @@ White. Most apply to any game of that time. Add new ones here.
 - A candidate found as a number must start like a function (push, mov, sub, ...): a data
   word into the middle of an instruction (Motorhead 0x433764: scasb, push, add bh,bh) blocked
   a real callback known only from `push offset`, whose code ran over it (`plausible`).
+- An EXE with relocations names every pointer: use them. Ignition's .data holds the text
+  "...AME", which read as the word 0x454d41 points into the middle of an instruction and made
+  a function there (the real function around it was cut and crashed). Only words .reloc names
+  count when an image has relocations (`Image::relocated`).
+- Hand-written assembly can sit in a section flagged as data (Ignition: a decoder in .data
+  with its jump table behind it, and a writable section `code` with the software renderer).
+  Discovery skips it and calls into it end as "call to unknown address": give the ranges as
+  `Game::code_in_data`.
 - Some games keep **code in their data files** and jump into it after loading (Motorhead's
   fonts and sprites: a run of `mov [eax+d], imm` per glyph or row). It is not compiled:
   "call to unknown address" in the heap. Replace the game functions that jump there (they

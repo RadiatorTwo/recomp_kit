@@ -995,8 +995,10 @@ fn report_fault(kind: &str, a: usize, pc: usize) {
                 .max_by_key(|e| e.1)
                 .map(|e| e.0)
         });
+        // the guest instruction itself, when the compiler kept the places (`<PREFIX>_SAMPLE`)
+        let insn = recomp::jit::guest_at(pc).map_or(String::new(), |g| format!(", instruction {g:#x}"));
         log!(
-            "fatal: guest memory {kind} at {:#x} in the function at {} (last import call returned to {:#x})",
+            "fatal: guest memory {kind} at {:#x} in the function at {}{insn} (last import call returned to {:#x})",
             a - base,
             func.map_or("?".into(), recomp::image::named),
             LAST_CALL.load(std::sync::atomic::Ordering::Relaxed)

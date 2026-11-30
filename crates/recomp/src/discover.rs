@@ -216,7 +216,24 @@ impl Program {
             }
         }
         let mut data_ptrs = HashSet::new();
-        for s in &code.img.sections {
+        let mut take = |t: u32| {
+            let plausible = insn_at.contains(&t)
+                || (code.img.is_code(t)
+                    && !inside.contains(&t)
+                    && !matches!(code.img.byte(t), 0x00 | 0x90 | 0xCC));
+            if plausible && !fns.contains_key(&t) {
+                data_ptrs.insert(t);
+            }
+        };
+        // an image with relocations names every word that holds an address (see
+        // `find_functions`): those in data
+        let relocated = code.img.relocated();
+        for &a in &relocated {
+            if !code.img.is_code(a) && code.img.read(a, 4).is_some() {
+                take(code.img.u32(a));
+            }
+        }
+        for s in code.img.sections.iter().filter(|_| relocated.is_empty()) {
             // Watcom's DGROUP at 2-byte steps (its start-up tables have 6-byte entries)
             let step = match s.name.as_str() {
                 ".rdata" | ".data" | "UVA_DATA" => 4,
@@ -225,14 +242,7 @@ impl Program {
             };
             let blob = code.img.read(s.va, s.rsize as usize).unwrap_or_default();
             for k in (0..blob.len().saturating_sub(3)).step_by(step) {
-                let t = u32::from_le_bytes([blob[k], blob[k + 1], blob[k + 2], blob[k + 3]]);
-                let plausible = insn_at.contains(&t)
-                    || (code.img.is_code(t)
-                        && !inside.contains(&t)
-                        && !matches!(code.img.byte(t), 0x00 | 0x90 | 0xCC));
-                if plausible && !fns.contains_key(&t) {
-                    data_ptrs.insert(t);
-                }
+                take(u32::from_le_bytes([blob[k], blob[k + 1], blob[k + 2], blob[k + 3]]));
             }
         }
         // add entries until nothing new turns up
@@ -355,12 +365,22 @@ pub fn find_functions(code: &mut Code, seeds: &[(u32, String)]) -> Vec<(u32, u32
     // functions: words no decoded instruction covers) or as an instruction's operand (window
     // procedures, callbacks). One at a time, so one found inside another's code does not
     // split it.
-    let data: Vec<u32> = img
-        .sections
-        .iter()
-        .filter(|s| !s.exec)
-        .flat_map(|s| words(img, s))
-        .collect();
+    // An image with relocations names every word that holds an address: only those count
+    // (Ignition: the text "...AME" in .data reads as 0x454d41, inside an instruction).
+    let relocated: HashSet<u32> = img.relocated().into_iter().collect();
+    let data: Vec<u32> = if relocated.is_empty() {
+        img.sections
+            .iter()
+            .filter(|s| !s.exec)
+            .flat_map(|s| words(img, s))
+            .collect()
+    } else {
+        relocated
+            .iter()
+            .filter(|&&a| img.code_section(a).is_none())
+            .map(|&a| img.u32(a))
+            .collect()
+    };
     // candidates taken, as a word or as an operand (one may come as both)
     let mut tried = HashSet::new();
     // Watcom EXEs (code section AUTO or BEGTEXT) also keep functions nothing calls and no
@@ -381,7 +401,7 @@ pub fn find_functions(code: &mut Code, seeds: &[(u32, String)]) -> Vec<(u32, u32
             .iter()
             .filter(|s| s.exec)
             .flat_map(|s| (s.va..s.va + s.vsize.min(s.rsize)).step_by(4))
-            .filter(|&a| !covered(a))
+            .filter(|&a| !covered(a) && (relocated.is_empty() || relocated.contains(&a)))
             .map(|a| img.u32(a))
             .collect();
         let operands: Vec<u32> = seen
