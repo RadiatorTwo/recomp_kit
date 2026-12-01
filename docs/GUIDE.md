@@ -447,6 +447,16 @@ nuclear_rust_strike `wide.rs`.
    (`walker.rs`). Nuclear Strike uses the primitives created during the HUD function (the
    allocator hooked, addresses in a set that is emptied when the HUD starts) and those under
    another view window (message window). Switch while drawing each primitive.
+   **HUD at the edges, and larger.** Players want the corner elements (speed, times, map) at
+   the window's edges, and the HUD larger at high resolutions. Wrap the game's function that
+   draws them in `glide::hud_part(Some((HudPart::Corners { edges }, scale)))` ... `None`: each
+   triangle wholly in the screen's left or right third goes to that side's corner (top or
+   bottom by its half), at the frame's edge, drawn `scale` times larger around the corner; the
+   others centred, larger around the screen's top, middle or bottom (`View::Scaled`). A
+   triangle is placed by its box, so both triangles of a quad go together. For one message
+   (a countdown, "Wrong way") `HudPart::Middle`: its first triangle places the whole call.
+   Leave out markers projected from 3D (names over cars): they must stay over their object.
+   Offer both in the settings menu (Motorhead `wide.rs`: "HUD at the edges", "HUD size").
 4. **While the HUD runs, the 4:3 scale.** The HUD reads the projection scale too (sprite sizes,
    markers). HUD markers projected from 3D positions and drawn unstretched land, with the 4:3
    scale, exactly where the stretched 3D picture shows the object. If their positions were

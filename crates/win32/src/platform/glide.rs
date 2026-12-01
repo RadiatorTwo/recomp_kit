@@ -125,6 +125,13 @@ pub enum View {
     Tall(f32),
     /// a 4:3 part: 0 at the left edge, 0.5 centred, 1 at the right edge
     Hud(f32),
+    /// `Hud(at)` `scale` times larger around its corner `corner` (x, y: 0 left / top, 1 right /
+    /// bottom)
+    Scaled {
+        at: f32,
+        corner: (f32, f32),
+        scale: f32,
+    },
     /// split screen: a 4:3 HUD whose left (or right) half is centred in the left (right)
     /// player's half of the frame, and cut to it
     Half(bool),
@@ -241,6 +248,8 @@ struct Glide {
     /// the vertices' coordinate space
     space: (u32, u32),
     view: View,
+    /// a part of the HUD being drawn, placed and scaled by itself (`hud_part`)
+    hud: Option<HudDraw>,
     /// the rows (screen pixels from the top, from..to) the triangles that follow are cut to,
     /// besides the clip window (`set_rows`)
     rows: Option<(i32, i32)>,
@@ -1156,6 +1165,7 @@ impl Glide {
                 target,
                 space: (w, h),
                 view: View::Full,
+                hud: None,
                 rows: None,
                 color,
                 glow_mask,
@@ -1353,6 +1363,67 @@ impl Glide {
         )
     }
 
+    /// A HUD triangle's place (`hud_part`), `scale` times larger around a point. Its box
+    /// decides (both triangles of a quad have the same one):
+    /// - `Corners`: a triangle wholly in the screen's left or right third belongs to that
+    ///   side's corner (top or bottom by its half), at the frame's edge with `edges`, else at
+    ///   the 4:3 middle's; the others are centred across, around the screen's top, middle or
+    ///   bottom by the third their middle is in.
+    /// - `Middle`: the part's first triangle places all of it, as the middle ones above.
+    fn place_hud(&mut self, gl: &glow::Context, verts: &[u32]) {
+        let Some(hud) = self.hud else { return };
+        if hud.placed {
+            return;
+        }
+        let m = mem();
+        let (w, h) = (self.space.0 as f32, self.space.1 as f32);
+        let ([lo, hi], [top, bottom]) = verts.iter().fold(
+            ([f32::MAX, f32::MIN], [f32::MAX, f32::MIN]),
+            |([lo, hi], [top, bottom]), &v| {
+                let (x, y) = (f32::from_bits(m.rd32(v)), f32::from_bits(m.rd32(v + 4)));
+                ([lo.min(x), hi.max(x)], [top.min(y), bottom.max(y)])
+            },
+        );
+        let y = (top + bottom) / 2.0;
+        let scale = hud.scale;
+        let middle = View::Scaled {
+            at: 0.5,
+            corner: (0.5, (y / h * 3.0).floor().clamp(0.0, 2.0) / 2.0),
+            scale,
+        };
+        let view = match hud.part {
+            HudPart::Corners { edges } => {
+                let cx = if hi < w / 3.0 {
+                    0.0
+                } else if lo > w * 2.0 / 3.0 {
+                    1.0
+                } else {
+                    0.5
+                };
+                if cx == 0.5 {
+                    middle
+                } else {
+                    View::Scaled {
+                        at: if edges { cx } else { 0.5 },
+                        corner: (cx, if y < h / 2.0 { 0.0 } else { 1.0 }),
+                        scale,
+                    }
+                }
+            }
+            HudPart::Middle => {
+                self.hud = Some(HudDraw {
+                    placed: true,
+                    ..hud
+                });
+                middle
+            }
+        };
+        if self.view != view {
+            self.flush(gl);
+            self.view = view;
+        }
+    }
+
     /// The view's rectangle in the target (x, y from the top, w, h) and the columns it is cut to.
     fn view_rect(&self) -> ([f32; 4], (f32, f32)) {
         let (tw, th) = (self.target.0 as f32, self.target.1 as f32);
@@ -1361,6 +1432,19 @@ impl Glide {
             View::Full => ([0.0, 0.0, tw, th], (0.0, tw)),
             View::Tall(s) => ([0.0, th * (1.0 - s) / 2.0, tw, th * s], (0.0, tw)),
             View::Hud(at) => ([(tw - w43) * at, 0.0, w43, th], (0.0, tw)),
+            View::Scaled {
+                at,
+                corner: (cx, cy),
+                scale,
+            } => (
+                [
+                    (tw - w43) * at + cx * w43 * (1.0 - scale),
+                    cy * th * (1.0 - scale),
+                    w43 * scale,
+                    th * scale,
+                ],
+                (0.0, tw),
+            ),
             View::Half(false) => ([tw / 4.0 - w43 / 4.0, 0.0, w43, th], (0.0, tw / 2.0)),
             View::Half(true) => ([tw * 0.75 - w43 * 0.75, 0.0, w43, th], (tw / 2.0, tw)),
         }
@@ -1831,6 +1915,9 @@ impl Glide {
             if self.cull == 1 && area < 0.0 || self.cull == 2 && area > 0.0 {
                 return;
             }
+        }
+        if self.hud.is_some() {
+            self.place_hud(gl, verts);
         }
         if mode != self.batch_mode {
             self.flush(gl);
@@ -2418,7 +2505,12 @@ impl Glide {
 
     /// The TMU memory of the screen before: its textures go up again when next drawn with.
     fn restore_tmu(&mut self, gl: &glow::Context, tmu: Tmu) {
-        let used = tmu.textures.values().map(|t| t.layer + 1).max().unwrap_or(0);
+        let used = tmu
+            .textures
+            .values()
+            .map(|t| t.layer + 1)
+            .max()
+            .unwrap_or(0);
         self.textures = tmu.textures;
         while self.layers < used.min(self.max_layers) {
             self.grow(gl);
@@ -3130,6 +3222,50 @@ pub fn fill_holes() {
     });
 }
 
+/// How a part of the HUD is placed in the frame (`hud_part`, `Glide::place_hud`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum HudPart {
+    /// elements in the screen's corners (a dashboard), each triangle by itself; `edges`: at the
+    /// frame's edges
+    Corners { edges: bool },
+    /// one element across the middle (a message), placed by its first triangle
+    Middle,
+}
+
+#[derive(Clone, Copy)]
+struct HudDraw {
+    part: HudPart,
+    scale: f32,
+    /// the view before
+    base: View,
+    /// placed already (`Middle`)
+    placed: bool,
+}
+
+/// With `Some((part, scale))`, what follows is drawn as that part of the HUD, `scale` times
+/// larger (`Glide::place_hud`); only while the view is `Full` or `Hud`. `None`: the view as
+/// before.
+pub fn hud_part(part: Option<(HudPart, f32)>) {
+    with(|g, gl| {
+        if let Some(hud) = g.hud.take() {
+            if g.view != hud.base {
+                g.flush(gl);
+                g.view = hud.base;
+            }
+        }
+        if let Some((part, scale)) = part {
+            if matches!(g.view, View::Full | View::Hud(_)) {
+                g.hud = Some(HudDraw {
+                    part,
+                    scale,
+                    base: g.view,
+                    placed: false,
+                });
+            }
+        }
+    });
+}
+
 /// Where the vertices that follow go in the frame.
 pub fn set_view(view: View) {
     with(|g, gl| {
@@ -3513,7 +3649,10 @@ const FUNCTIONS: &[(&str, fn(&mut Cpu) -> u32)] = &[
     ("grAlphaTestReferenceValue", alpha_test_reference),
     ("grChromakeyMode", chromakey_mode),
     ("grChromakeyValue", chromakey_value),
-    ("grAlphaControlsITRGBLighting", alpha_controls_itrgb_lighting),
+    (
+        "grAlphaControlsITRGBLighting",
+        alpha_controls_itrgb_lighting,
+    ),
     ("grTexFilterMode", tex_filter_mode),
     ("grTexClampMode", tex_clamp_mode),
     ("grTexMipMapMode", ret0),
