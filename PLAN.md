@@ -146,6 +146,11 @@
 
 ## Next
 
+0. Move every `<PREFIX>_...` switch (`config::env`, `env_on`) to command-line arguments of
+   the EXE (`--shot`, `--input`, `--watch`, ...), and the permanent ones (window size,
+   renderer, present thread) into the settings menu. No environment variables are read
+   afterwards. Then update GUIDE, LESSONS, template and the checks in CLAUDE.md.
+
 Grow the kit for future games, one piece at a time, with tests:
 
 1. From the sibling ports, when a game needs it:

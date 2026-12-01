@@ -41,6 +41,37 @@ Three rules follow from that:
    whole-number camera angles (8b point 7), idle loops that burn a core (LESSONS, Threads).
    After that come modern effects (section 11), as settings that can be switched off.
 
+### No environment variables
+
+Environment variables stay set until someone deletes them by hand. Starting the EXE again
+is not enough, so an old switch keeps changing the game long after it was needed. And every
+shell writes them differently (cmd, PowerShell, bash). So a port does not read any:
+
+- **Temporary things** (a file path, a screenshot name, scripted input, a debug switch, a
+  comparison check) are **command-line arguments** of the EXE, for example
+  `mygame.exe --shot shot.png --input "5000:click@320,240"`. They are gone with the next start.
+- **Permanent settings** that do not come from the game itself (renderer, window size, vsync,
+  widescreen, effects, gamepad) belong in **the port's own settings menu** (section 8f), stored
+  in the registry.
+- Cheat keys for testing: a Cargo feature (`cheats`), never in a release.
+
+This also applies to AI assistants working on a port: never add an environment variable,
+never tell anyone to set one. A new switch is an argument or a menu box.
+
+### Finish what was reported
+
+A problem is done when everything that was reported is fixed and checked, not when the first
+cause is found. When working on a problem (by hand or with an AI assistant):
+
+- Fix the whole thing that was reported. Example: "the car is blurry and flickers while it
+  moves". A fix for the wheels alone is not done, the car's body is still blurry. Check every
+  part the report names, in a screenshot or a test, before calling it fixed.
+- Whatever turns up along the way that belongs to the problem gets investigated now, not
+  mentioned in passing and left behind. Something found that does not belong to it goes into
+  PLAN.md as an open point.
+- If a part cannot be fixed in this go, say so plainly: what is fixed, what is still open and
+  why. Never report a partial fix as done.
+
 ## 1. Create the project
 
 ```powershell
@@ -578,9 +609,9 @@ ARB_draw_buffers_blend, else nothing is filled). Find the gaps first with a loud
 (set it in `buffer_clear` for a test) and count its pixels in screenshots. A setting, on by
 default (POD Gold: `FillGaps`).
 
-Settings the player (or a developer while testing) switches by hand do not need an environment
-variable: a menu box, the registry or a Cargo feature for test builds (`--features cheats`).
-Environment variables only for scripted tests.
+Settings the player (or a developer while testing) switches are a menu box (stored in the
+registry), temporary ones a command-line argument, cheats a Cargo feature for test builds
+(`--features cheats`). Never an environment variable (section 0).
 
 ---
 

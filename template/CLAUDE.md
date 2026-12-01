@@ -17,9 +17,19 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
 - The GPU is never the limit with this old game: a low frame rate is CPU side (game code,
   our code, draw calls, driver). Measure (recomp_kit GUIDE 8a).
 - Better than the original: glitches are fixed whether or not the original has them.
-- No environment variables for what is tested by hand (cheat keys: Cargo feature
-  `cheats`, never in a release; settings: menu or registry). Replay recordings with exactly
-  the settings they were made with.
+- **No environment variables, ever** (also not for scripted tests). They stay set until
+  deleted by hand and every shell writes them differently. Temporary things (file paths,
+  screenshots, scripted input, debug and comparison switches) are command-line arguments of
+  the EXE. Permanent settings that do not come from the game belong in the port's own menu
+  (registry). Cheat keys: Cargo feature `cheats`, never in a release. Never add an `env()`
+  switch and never tell anyone to set an environment variable (recomp_kit GUIDE section 0).
+- **Do not be lazy. Finish what was reported.** Done means every part of the report is fixed
+  and checked (screenshot or test), not the first cause found. Example: "the vehicle is
+  blurry and flickers in motion" is not done when the wheels are fixed and the body is
+  ignored. What turns up along the way and belongs to the problem is investigated now, not
+  mentioned in passing (unrelated finds go into PLAN.md). If something stays open, say so
+  plainly with the reason. Never call a partial fix done.
+- Replay recordings with exactly the settings they were made with.
 
 ## How it works
 
@@ -32,7 +42,8 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   self-modifying code, hooks, extensions).
 - `src/hooks.rs`: game functions replaced by Rust (`call_original` runs the game's own).
 - `data/symbols.txt`: what we know about the game's functions and data, by address.
-- Switches (prefix `MYGAME_`): `TRACE_API=1` every import call, `TRACE_MSG=1` window
+- Switches (prefix `MYGAME_`, still environment variables from recomp_kit, to be moved to
+  command-line arguments): `TRACE_API=1` every import call, `TRACE_MSG=1` window
   messages, `WATCH=1` where the game is every 2 s, `SHOT=file.png` screenshots,
   `INPUT="5000:click@320,240 8000:Enter"` scripted input, `RECORD=file.txt` records input,
   `NO_VIDEO=1`, `WINDOW=1280x960`, `COUNT=file` calls per function.

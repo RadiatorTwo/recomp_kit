@@ -637,9 +637,14 @@ From future_rust_cop's port (2026-11-24; the kit does not run there yet):
   moved twice, then stood, and jerked back and forth between interpolated pictures). Keep such
   a counter's fraction halfway between whole ticks before each frame; never set it outright,
   it may hold a wait (the trains' after the countdown).
-- Things tested by hand (cheat keys, comparison switches) must work without an
-  environment variable: a Cargo feature (`cheats`, never in a release), a menu box or the
-  registry. Environment variables are for scripted tests only.
+- No environment variables, not even for scripted tests: they stay set until deleted by
+  hand and every shell writes them differently, so an old switch changes the next run
+  unnoticed. Temporary things are command-line arguments, settings a box in the port's menu,
+  cheat keys a Cargo feature (`cheats`, never in a release). GUIDE section 0.
+- A report is done when all of it is fixed. "The car is blurry and flickers": fixing the
+  wheels and stopping there left the body blurry. Check every part the report names, and
+  investigate what turns up along the way instead of mentioning it in passing (GUIDE
+  section 0).
 - DirectSound with DSSCL_WRITEPRIMARY: the game mixes itself into the primary buffer (Motorhead
   1.0, a block of 4 KB from a 40 ms timer). The primary buffer then gets memory (64 KB) and is
   played like a looping buffer; such a mix is quiet (eight voices added into 16 bits without

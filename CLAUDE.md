@@ -37,9 +37,20 @@ EXE's function list belongs in the game's repository, not here).
     them: do not spend time proving it does, never offer it as a reason to leave one. Two
     things reported are two issues unless the user says otherwise.
 - Speed before modern effects (GUIDE 8a, then 11).
-- No environment variables for what the user tests by hand (cheat keys, comparison switches):
-  a Cargo feature (`cheats`, never in a release), a menu box or the registry. Environment
-  variables only for scripted tests run by Claude.
+- **No environment variables, ever** (also not for Claude's own scripted tests). They stay set
+  until deleted by hand and every shell writes them differently. Temporary things (file
+  paths, screenshots, scripted input, debug and comparison switches) are command-line
+  arguments of the EXE. Permanent settings that do not come from the game belong in the
+  port's own menu (registry). Cheat keys: Cargo feature `cheats`, never in a release. Never add
+  a new `env()` switch. The existing `<PREFIX>_...` switches are still environment variables
+  until they are moved (PLAN, Next): use them only until then and never tell the user to set
+  one. GUIDE section 0.
+- **Do not be lazy. Finish what was reported.** Done means every part of the report is fixed
+  and checked (screenshot or test), not the first cause found. Example: "the vehicle is
+  blurry and flickers in motion" is not done when the wheels are fixed and the body is
+  ignored. What turns up along the way and belongs to the problem is investigated now, not
+  mentioned in passing. If something stays open, say so plainly with the reason. Never call a
+  partial fix done.
 - Replay the user's recordings with exactly their settings (no window size or renderer
   overrides; only screenshots, input, savestate).
 - Never suggest DXGI swap chains or NVIDIA's "layered on DXGI" present method (LESSONS Speed).
