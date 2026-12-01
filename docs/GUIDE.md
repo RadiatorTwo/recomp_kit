@@ -41,6 +41,16 @@ Three rules follow from that:
    whole-number camera angles (8b point 7), idle loops that burn a core (LESSONS, Threads).
    After that come modern effects (section 11), as settings that can be switched off.
 
+### A depth buffer when the game has none
+
+If the game has no depth buffer (it sorts its faces by one depth each, an ordering table, a
+painter's algorithm), the port makes one. Sorting by a single value per face is always wrong
+somewhere: a tree's foot under the ground in front of it, faces that flicker against each
+other. This is not an optional effect but part of the port, done as soon as the picture goes
+through the GPU. Glide games: section 11 and LESSONS, Depth buffer. Games with a software
+renderer: draw the game's primitive lists on the GPU first (Ignition `gpu/`), then the depth
+from the game's projected points (LESSONS, Depth buffer).
+
 ### No environment variables
 
 Environment variables stay set until someone deletes them by hand. Starting the EXE again

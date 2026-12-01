@@ -584,6 +584,34 @@ White. Most apply to any game of that time. Add new ones here.
   test: their corners are no projected points of their own, the depths found at those screen
   places were other things' (a robot's feet) and the test cut most of the shadow away.
 
+- Software renderers (Ignition, `gpu/scene.rs`, `gpu/render.rs`): the primitive lists are in
+  screen space and carry a depth only on some types (perspective triangles), not on affine
+  ones, sprites or dots. The faces' builders copy each corner's x and y from the game's array
+  of projected points (x, y, z): a map from the screen place to z gives almost every corner its
+  true depth, a sprite or a dot by the point it stands at. A corner without a point (a few far
+  triangles) takes the mean of its triangle's others.
+- Take z from the points even where the primitive has one: Ignition pulls a perspective
+  face's z toward its mean between two distances (its fade to affine), and neighbouring faces
+  fought.
+- Depth on a log scale (log2 z / 17), 1 / z interpolated linearly on the screen
+  (`noperspective`), written as `gl_FragDepth`. A bias by the list's order (1% over the whole
+  list) keeps the game's order between faces at about the same depth, a real occlusion (a
+  tree 8% before the ground) still wins.
+- Blending through a table (the game's transparency: a texel that leaves the destination as
+  it is): discard such fragments, or their depth hides what is drawn behind them later.
+- Primitives with no depth at all are drawn without the test, in the list's order (a batch
+  of their own).
+- Keep the points after each projection pass, not what is left at the list: Ignition
+  projects a frame in several passes into the same buffer, so the car's points were written
+  over by the time the list was drawn. The car had no depth, and the tyre marks and ground
+  after it passed the ground's depth over it (the car vanished).
+- A game that clamps the depth of points behind the camera (Ignition: z = 40, the place far
+  off) gives those triangles no true depth: draw them without the test, or the ground under
+  the camera hides the car.
+- Flat blended things lying on the ground (shadows, tyre marks: objects of their own just
+  over or under it) are tested only, a little nearer (0.5%), and write no depth. Tested
+  normally they vanished into the ground.
+
 ## Shadows
 
 - A shadow map of the game's own triangles (those that write depth) beats a screen-space ray
