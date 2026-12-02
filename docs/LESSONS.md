@@ -245,6 +245,11 @@ White. Most apply to any game of that time. Add new ones here.
   at ~0.45, and a fixed threshold (0.3) fired the heavy weapon all the time. Note each pad's
   lowest trigger value seen (the first read to start with) and count 30% of the travel beyond
   that rest as pressed (`dinput.rs` `trigger_down`, from future_rust_cop).
+- Windows offers a PlayStation 5 DualSense (and Edge) only as a raw controller, not through
+  Windows.Gaming.Input: gilrs did not recognise it. Read it over HID instead (`dualsense.rs`,
+  hidapi's pure-Rust backend, from future_rust_cop, confirmed working by a player): USB report
+  0x01, Bluetooth 0x31 after reading feature report 0x05; gilrs' view of such a pad is left out
+  while HID reads one. Linux's hid-playstation driver gives gilrs a normal pad.
 - Only the window's thread may pump (`window::pump`, `dinput::ensure_polled`): joyGetDevCapsA
   pumped from POD's game thread, and from then on the window showed nothing new and took no
   input (the game ran on behind it). Off the window's thread use what the last pump read.

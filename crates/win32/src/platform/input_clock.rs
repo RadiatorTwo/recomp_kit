@@ -52,8 +52,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
         open: false,
     });
     // out of the loop: on with the real time from the last frame
-    if s
-        .logic
+    if s.logic
         .is_some_and(|f| s.at.elapsed() >= (f * LEFT_FRAMES).max(LEFT_MIN))
     {
         s.logic = None;

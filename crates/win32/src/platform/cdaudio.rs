@@ -517,7 +517,8 @@ pub fn mci_send_string(c: &mut Cpu) -> u32 {
             let tr = track.and_then(|t| tracks.get((t as usize).wrapping_sub(1)));
             let v = match rest.first().copied().unwrap_or("") {
                 "length" => {
-                    let n = tr.map_or_else(|| tracks.iter().map(|t| t.sectors).sum(), |t| t.sectors);
+                    let n =
+                        tr.map_or_else(|| tracks.iter().map(|t| t.sectors).sum(), |t| t.sectors);
                     show_length(st.format, n)
                 }
                 "position" => match track {
@@ -539,7 +540,12 @@ pub fn mci_send_string(c: &mut Cpu) -> u32 {
                     _ => "msf",
                 }
                 .into(),
-                "type" => if tr.is_some_and(|t| t.audio) { "audio" } else { "other" }.into(),
+                "type" => if tr.is_some_and(|t| t.audio) {
+                    "audio"
+                } else {
+                    "other"
+                }
+                .into(),
                 _ => {
                     log!("warn: mciSendStringA({cmd:?}): status item not supported");
                     return MCIERR_UNRECOGNIZED_COMMAND;

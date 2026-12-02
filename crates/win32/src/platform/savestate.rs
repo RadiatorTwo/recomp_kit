@@ -255,7 +255,11 @@ pub fn load_from(c: &mut Cpu, file: &std::path::Path) -> bool {
     };
     match read() {
         Ok(Ok(())) => {
-            log!("savestate: loaded {} in {} ms", file.display(), t.elapsed().as_millis());
+            log!(
+                "savestate: loaded {} in {} ms",
+                file.display(),
+                t.elapsed().as_millis()
+            );
             true
         }
         Ok(Err(why)) => {

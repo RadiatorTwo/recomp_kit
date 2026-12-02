@@ -364,7 +364,9 @@ pub fn script_sync(n: usize) -> Option<(u64, u32)> {
 /// The scripted input's items (<PREFIX>_INPUT, or the file it names with `@`), comments removed.
 /// The file `<PREFIX>_INPUT=@file` names, if it names one.
 pub fn script_file() -> Option<String> {
-    recomp::config::env("INPUT")?.strip_prefix('@').map(str::to_string)
+    recomp::config::env("INPUT")?
+        .strip_prefix('@')
+        .map(str::to_string)
 }
 
 pub fn script_text() -> &'static str {

@@ -9,6 +9,9 @@
 //! left, right; the left stick gives lX/lY; Start is the Escape key. A game's own pad bindings
 //! (Future Cop: analog movement, right-stick keys) go in its hooks, built on `current_pad`.
 //!
+//! On Windows DualSense and DualSense Edge pads are read over HID instead (`dualsense.rs`):
+//! Windows offers them only as raw controllers, which gilrs did not recognise.
+//!
 //! gilrs lives on the main thread and is polled at every `window::pump`; the game's threads
 //! read the last state. `<PREFIX>_PAD_LOG=1` logs pads and the game's use of them. `pad@...`
 //! items in `<PREFIX>_INPUT` drive a scripted pad (pad 0, before the real ones).
@@ -277,9 +280,47 @@ fn new_gilrs() -> Option<&'static mut Gilrs> {
 /// Start gilrs on the main thread before the game: pads are found some time after (Windows
 /// reports them ~75 ms later), and the game looks for them once, at its start.
 pub fn start() {
+    #[cfg(windows)]
+    super::dualsense::start();
     GILRS.with(|g| {
         g.borrow_mut().get_or_insert_with(new_gilrs);
     });
+}
+
+/// Ids of pads read over HID (`dualsense`) start here, after gilrs' ones.
+const HID_IDS: usize = 1 << 16;
+
+/// The pads read over HID (Windows: DualSense): number, name, state, buttons pressed since.
+fn hid_pads() -> Vec<(usize, &'static str, Pad, u32)> {
+    #[cfg(windows)]
+    return super::dualsense::pads()
+        .into_iter()
+        .map(|(n, name, s, pressed)| {
+            let pad = Pad {
+                stick: s.stick,
+                triggers: s.triggers,
+                buttons: s.buttons,
+                start: s.start,
+            };
+            (n, name, pad, pressed)
+        })
+        .collect();
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// gilrs' view of a pad read over HID (left out while HID reads any).
+fn hid_pad(p: &gilrs::Gamepad, hid: bool) -> bool {
+    #[cfg(windows)]
+    return hid
+        && p.vendor_id() == Some(super::dualsense::VENDOR)
+        && p.product_id()
+            .is_some_and(|x| super::dualsense::PRODUCTS.contains(&x));
+    #[cfg(not(windows))]
+    {
+        let _ = (p, hid);
+        false
+    }
 }
 
 /// Read the pads (main thread, at every pump). Returns Start's new state when it changed on the
@@ -308,6 +349,7 @@ fn update() {
         })
         .into_iter()
         .collect();
+    let hid = hid_pads();
     GILRS.with(|g| {
         let mut g = g.borrow_mut();
         let Some(g) = g.get_or_insert_with(new_gilrs) else {
@@ -328,21 +370,34 @@ fn update() {
                 }
             }
         }
-        now.extend(g.gamepads().map(|(id, p)| {
-            let id: usize = id.into();
-            if once(format!("pad {id}")) {
-                describe(id, &p);
-            }
-            let pad = read(&p);
-            let new = pressed.iter().filter(|e| e.0 == id).fold(0, |a, e| a | e.1);
-            Entry {
-                pad,
-                pressed: pressed_before(Some(id)) | new | pad.buttons,
-                id: Some(id),
-                name: p.name().to_string(),
-            }
-        }));
+        now.extend(
+            g.gamepads()
+                .filter(|(_, p)| !hid_pad(p, !hid.is_empty()))
+                .map(|(id, p)| {
+                    let id: usize = id.into();
+                    if once(format!("pad {id}")) {
+                        describe(id, &p);
+                    }
+                    let pad = read(&p);
+                    let new = pressed.iter().filter(|e| e.0 == id).fold(0, |a, e| a | e.1);
+                    Entry {
+                        pad,
+                        pressed: pressed_before(Some(id)) | new | pad.buttons,
+                        id: Some(id),
+                        name: p.name().to_string(),
+                    }
+                }),
+        );
     });
+    now.extend(hid.into_iter().map(|(n, name, pad, new)| {
+        let id = Some(HID_IDS + n);
+        Entry {
+            pad,
+            pressed: pressed_before(id) | new | pad.buttons,
+            id,
+            name: name.to_string(),
+        }
+    }));
     if super::record::on() {
         // the first real pad (with a press between two reads held for one)
         let e = now.iter().find(|e| e.id.is_some());
@@ -811,7 +866,12 @@ fn joy_get_dev_caps(c: &mut Cpu) -> u32 {
     if super::window::on_main() {
         ensure_polled();
     }
-    let Some(name) = PADS.lock().unwrap().get(id as usize).map(|e| e.name.clone()) else {
+    let Some(name) = PADS
+        .lock()
+        .unwrap()
+        .get(id as usize)
+        .map(|e| e.name.clone())
+    else {
         return JOYERR_UNPLUGGED;
     };
     let m = mem();
@@ -852,7 +912,11 @@ fn joy_get_pos_ex(c: &mut Cpu) -> u32 {
     let held = crate::game::game().pad_buttons(id, pad.buttons);
     let (mut buttons, mut count) = (0, 0);
     for (k, &b) in JOY_BUTTONS.iter().enumerate() {
-        let on = if b == u32::MAX { pad.start } else { held & 1 << b != 0 };
+        let on = if b == u32::MAX {
+            pad.start
+        } else {
+            held & 1 << b != 0
+        };
         buttons |= (on as u32) << k;
         count += on as u32;
     }

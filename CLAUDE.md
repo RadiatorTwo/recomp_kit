@@ -89,7 +89,8 @@ EXE's function list belongs in the game's repository, not here).
   `DialogExt`, `GlideExt`; `game()` / `id()` give the running game), `run.rs` (the program's
   start: setup, compile with cache, run), `setup.rs` (game files, CD images), `splash.rs`,
   `iso.rs`, `mpeg/`, `platform/` (kernel32, user32, gdi32, advapi32, ddraw, dsound, dinput
-  (gamepads, and the system keyboard and mouse with GetDeviceData), dshow, dplay, misc,
+  (gamepads, and the system keyboard and mouse with GetDeviceData; on Windows DualSense pads
+  over HID, `dualsense.rs`), dshow, dplay, misc,
   window, gl, glide (the version before Future Cop's effects; global state, drawn from any
   thread with its own shared context and `Local` objects, `glFlush` only while two threads
   draw; the alpha test as vertex data), display,
