@@ -498,6 +498,11 @@ White. Most apply to any game of that time. Add new ones here.
   and drawn as squares, so one near the edge reaches over the HUD's bars. Cut Glide's
   triangles to the view's rows while the 3D is drawn (`glide::set_rows`), and turn the cut off
   for anything the game draws outside the view on purpose (Recoil's target zoom box).
+- Glide's LFB is handed out for writing filled with `glide::LFB_UNTOUCHED` (565 0x0821), and
+  only the words that changed are drawn. A picture the game copies in whole (a photo, a video
+  frame) has some pixels of exactly that colour: they are not drawn, and what was there before
+  shows through (POD Gold's intro frame: ~500 white dots and dashes in its dark parts). Hook
+  the game's copy and give such source colours one step of green more while it runs.
 
 ## Game checks
 

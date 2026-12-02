@@ -83,7 +83,10 @@ struct Lfb {
 }
 
 /// LFB pixels handed out for writing start as this value: words the game leaves are not drawn.
-const LFB_UNTOUCHED: u16 = 0x0821;
+/// A word the game writes with this value is not drawn either: a game that copies whole
+/// pictures into the LFB (photos, video frames) has its pixels of this colour (565: 8, 4, 8)
+/// show what was there before. Such a game's copy can avoid it (one step of green more).
+pub const LFB_UNTOUCHED: u16 = 0x0821;
 /// Rows apart that grLfbUnlock still draws in one band.
 const LFB_BAND_GAP: u32 = 8;
 
