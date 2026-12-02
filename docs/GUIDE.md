@@ -277,7 +277,11 @@ In this order:
    counts: no locks, no `Arc` clones, no hash maps with SipHash, no `Vec` per primitive, no
    environment variable per call (read it once), no system calls (`glGetUniformLocation`, and
    `Instant::now` in hot loops: use `tsc`). Use thread-local copies, tables indexed by address,
-   open addressing.
+   open addressing. Give the game's release profile LTO (`[profile.release] lto = "thin"`;
+   for releases `CARGO_PROFILE_RELEASE_LTO=fat` and one codegen unit in CI): without it every
+   `mem().rd32()` and `Us::at()` from the game's crate into the kit's crates is a real call
+   (POD Gold: half the game thread was host code; thin +7 %, fat +9 %). Measure host code with
+   `<PREFIX>_SAMPLE_RAW` against a link map before guessing.
 4. **Hot game functions in Rust (rule 2, section 0).** If the profile shows a game function
    with a large share (Nuclear Strike: two projections about 11 %, three polygon renderers
    about 15 %), write it as a hook in Rust, **identical**: the same operations in the same

@@ -1992,24 +1992,41 @@ impl Glide {
         } else {
             None
         };
+        self.batch
+            .reserve(if quad.is_some() { 6 } else { verts.len() } * VERTEX);
         let mut put = |v: u32, (x, y): (f32, f32)| {
             // tmu 0's sow tow oow, interpolated linearly on the screen and divided per pixel
             let q = q(v);
-            self.batch.extend([
+            let (s, t) = sow(v);
+            // (one copy into the batch: an extend for each part was ~3 % of POD Gold's game
+            // thread in a race)
+            let vertex: [u32; VERTEX] = [
                 x.to_bits(),
                 y.to_bits(),
                 m.rd32(v + 0xc),
                 m.rd32(v + 0x10),
                 m.rd32(v + 0x14),
                 m.rd32(v + 0x1c),
-            ]);
-            let (s, t) = sow(v);
-            self.batch.extend([s.to_bits(), t.to_bits(), q.to_bits()]);
-            self.batch.extend(konst);
-            self.batch.extend(mode);
-            self.batch.extend(b);
-            // ooz, oow for the depth buffer
-            self.batch.extend([m.rd32(v + 0x18), m.rd32(v + 0x20)]);
+                s.to_bits(),
+                t.to_bits(),
+                q.to_bits(),
+                konst[0],
+                konst[1],
+                konst[2],
+                konst[3],
+                mode[0],
+                mode[1],
+                mode[2],
+                mode[3],
+                b[0],
+                b[1],
+                b[2],
+                b[3],
+                // ooz, oow for the depth buffer
+                m.rd32(v + 0x18),
+                m.rd32(v + 0x20),
+            ];
+            self.batch.extend_from_slice(&vertex);
         };
         if let (Some([n0, n1, n2, n3]), &[v0, v1]) = (quad, verts) {
             put(v0, n0);
