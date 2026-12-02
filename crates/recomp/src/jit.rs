@@ -188,6 +188,9 @@ pub fn compile_cached(
     // the cache is only for code that does not count its calls (<PREFIX>_COUNT: their counters'
     // addresses are constants in it)
     let cache = cache.filter(|_| rt::count_file().is_none());
+    // nor with inlining switched off (`<PREFIX>_NO_INLINE=1`, for comparing)
+    let cache = cache.filter(|_| crate::config::env("NO_INLINE").is_none());
+    let hooked: std::collections::HashSet<u32> = hooks.iter().map(|h| h.0).collect();
     let mut blobs = cache.and_then(|(path, key)| load(path, &key));
     stats.cached = blobs.is_some();
     let blobs = match blobs.take() {
@@ -218,7 +221,9 @@ pub fn compile_cached(
                     };
                     let mut get_fn =
                         |func: &mut Function, a: u32| module.declare_func_in_func(ids[&a], func);
-                    Lifter::new(b, f, prog, smc, &refs, &mut get_fn, tcfg).lift(code)
+                    Lifter::new(b, f, prog, smc, &refs, &mut get_fn, tcfg)
+                        .with_hooks(&hooked)
+                        .lift(code)
                 };
                 stats.instructions += f.ins.len();
                 if missing.is_empty() {

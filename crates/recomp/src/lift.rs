@@ -312,7 +312,30 @@ pub struct Lifter<'a, 'f> {
     live: HashMap<u32, u8>,
     /// the current instruction's: a flag no later instruction reads is not computed
     out: u8,
+    /// hooked functions (never inlined: their call goes to the hook)
+    hooked: Option<&'a std::collections::HashSet<u32>>,
+    /// small functions this one calls directly, lifted into it at each call (`inlinable`)
+    inlines: HashMap<u32, Inline<'a>>,
+    /// while lifting an inlined function: where its `ret` continues (the call's next)
+    inline_ret: Option<Block>,
+    /// instructions inlined into this function so far (`INLINE_BUDGET`)
+    inlined: usize,
 }
+
+/// A small function lifted into its callers (`Lifter::inline_call`): no state stored and
+/// loaded around the call. POD's lighting called a 6-instruction function 31 million times a
+/// second, ~100 host instructions per call around it.
+struct Inline<'a> {
+    f: &'a Func,
+    ins: Vec<Instruction>,
+    live: HashMap<u32, u8>,
+    joins: std::collections::HashSet<u32>,
+    heads: std::collections::HashSet<u32>,
+}
+
+/// The most instructions of a function inlined, and inlined into one function in all.
+const INLINE_MAX: usize = 24;
+const INLINE_BUDGET: usize = 600;
 
 fn mf() -> MemFlagsData {
     MemFlagsData::new()
@@ -385,9 +408,19 @@ impl<'a, 'f> Lifter<'a, 'f> {
             near24: false,
             live: HashMap::new(),
             out: ALL_FLAGS,
+            hooked: None,
+            inlines: HashMap::new(),
+            inline_ret: None,
+            inlined: 0,
         };
         l.load_state();
         l
+    }
+
+    /// The hooked functions' addresses: calls to them are never inlined.
+    pub fn with_hooks(mut self, hooked: &'a std::collections::HashSet<u32>) -> Self {
+        self.hooked = Some(hooked);
+        self
     }
 
     // ---- state -----------------------------------------------------------------------------
@@ -756,6 +789,145 @@ impl<'a, 'f> Lifter<'a, 'f> {
         self.b.ins().jump(blk, &[t.into()]);
     }
 
+    /// A function lifted into its callers, if it may be (`Inline`): small, not hooked, not
+    /// rewritten at run time, no jump tables, every jump and fall-through inside itself (it
+    /// leaves only by `ret`), apart from this function.
+    fn inlinable(&self, code: &mut crate::discover::Code, t: u32) -> Option<Inline<'a>> {
+        let f = self.prog.fns.get(&t)?;
+        let caller = self.f;
+        if t == caller.entry
+            || f.ins.len() > INLINE_MAX
+            || !f.tables.is_empty()
+            || (f.lo < caller.hi && caller.lo < f.hi)
+            || self.hooked.is_some_and(|h| h.contains(&t))
+        {
+            return None;
+        }
+        let mut ins = Vec::with_capacity(f.ins.len());
+        let mut rets = 0;
+        for &a in &f.ins {
+            let i = code.at(a)?;
+            if unsupported(&i).is_some()
+                || self.smc.imm.contains_key(&a)
+                || self.smc.disp.contains_key(&a)
+                || self.smc.variants.contains_key(&a)
+            {
+                return None;
+            }
+            let next_in = f.ins.contains(&i.next_ip32());
+            let ok = match i.flow_control() {
+                FlowControl::Next | FlowControl::Call | FlowControl::IndirectCall => next_in,
+                FlowControl::ConditionalBranch => {
+                    next_in && direct_target(&i).is_some_and(|d| f.ins.contains(&d))
+                }
+                FlowControl::UnconditionalBranch => {
+                    direct_target(&i).is_some_and(|d| f.ins.contains(&d))
+                }
+                FlowControl::Return => {
+                    rets += 1;
+                    true
+                }
+                _ => false,
+            };
+            if !ok {
+                return None;
+            }
+            ins.push(i);
+        }
+        if rets == 0 {
+            return None;
+        }
+        let addrs: Vec<u32> = f.ins.iter().copied().collect();
+        let live = if crate::config::env("FLAGS_ALL").is_none() {
+            flag_liveness(code, &addrs)
+        } else {
+            HashMap::new()
+        };
+        let mut joins: std::collections::HashSet<u32> = ins
+            .iter()
+            .filter_map(|i| direct_target(i).filter(|&d| f.inside(d)))
+            .collect();
+        joins.insert(f.entry);
+        for w in ins.windows(2) {
+            if w[0].next_ip32() != w[1].ip32() {
+                joins.insert(w[0].next_ip32());
+                joins.insert(w[1].ip32());
+            }
+        }
+        let heads = ins
+            .iter()
+            .filter_map(|i| direct_target(i).filter(|&d| d <= i.ip32() && f.inside(d)))
+            .collect();
+        Some(Inline {
+            f,
+            ins,
+            live,
+            joins,
+            heads,
+        })
+    }
+
+    /// Whether a direct call to `t` is lifted as its function's code here.
+    fn can_inline(&self, t: u32) -> bool {
+        self.inline_ret.is_none()
+            && self
+                .inlines
+                .get(&t)
+                .is_some_and(|inl| self.inlined + inl.ins.len() <= INLINE_BUDGET)
+    }
+
+    /// `call t` with `t`'s code lifted here: the return address pushed as by the call, its
+    /// `ret` a jump to the call's next instruction. The registers, flags and x87 stay in their
+    /// variables (nothing stored, loaded or tested around it).
+    fn inline_call(&mut self, i: &Instruction, t: u32) {
+        let inl = self.inlines.remove(&t).unwrap();
+        self.inlined += inl.ins.len();
+        let ret = self.iconst(I32, i.next_ip32() as i64);
+        self.push32(ret);
+        if crate::rt::count_file().is_some() {
+            let ptr = self.cfg.pointer_type();
+            let at = self
+                .b
+                .ins()
+                .iconst(ptr, crate::rt::counter(t) as *const _ as i64);
+            let n = self.b.ins().load(I32, mf(), at, 0);
+            let n = self.b.ins().iadd_imm_u(n, 1);
+            self.b.ins().store(mf(), n, at, 0);
+        }
+        let cont = self.target_block(i.next_ip32());
+        let blocks: HashMap<u32, Block> = inl
+            .ins
+            .iter()
+            .map(|i| (i.ip32(), self.b.create_block()))
+            .collect();
+        let entry = blocks[&t];
+        self.b.ins().jump(entry, &[]);
+        let f = std::mem::replace(&mut self.f, inl.f);
+        let blocks = std::mem::replace(&mut self.blocks, blocks);
+        let exits = std::mem::take(&mut self.exits);
+        let live = std::mem::replace(&mut self.live, inl.live.clone());
+        let joins = std::mem::replace(&mut self.joins, inl.joins.clone());
+        self.inline_ret = Some(cont);
+        for ci in &inl.ins {
+            let blk = self.blocks[&ci.ip32()];
+            self.b.switch_to_block(blk);
+            if inl.heads.contains(&ci.ip32()) {
+                self.poll();
+            }
+            self.emit(ci);
+        }
+        self.inline_ret = None;
+        self.f = f;
+        self.blocks = blocks;
+        let inner = std::mem::replace(&mut self.exits, exits);
+        assert!(inner.is_empty(), "an inlined function left by a jump");
+        self.live = live;
+        self.joins = joins;
+        // the call's next instruction is reached from the inlined `ret`s (the cache is empty)
+        self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(i.ip32()));
+        self.inlines.insert(t, inl);
+    }
+
     fn call_to(&mut self, i: &Instruction, tgt: Value, known: Option<u32>) {
         let ret = self.iconst(I32, i.next_ip32() as i64);
         self.push32(ret);
@@ -911,6 +1083,20 @@ impl<'a, 'f> Lifter<'a, 'f> {
             // the run's versions both end with the cache written back
             let last = code.at(*run.last().unwrap()).unwrap();
             self.joins.insert(last.next_ip32());
+        }
+        // small functions called directly: lifted into this one
+        if crate::config::env("NO_INLINE").is_none() {
+            for &a in &addrs {
+                let i = code.at(a).unwrap();
+                if i.flow_control() != FlowControl::Call || self.smc.imm.contains_key(&a) {
+                    continue;
+                }
+                if let Some(t) = direct_target(&i).filter(|t| !self.inlines.contains_key(t))
+                    && let Some(inl) = self.inlinable(code, t)
+                {
+                    self.inlines.insert(t, inl);
+                }
+            }
         }
         // loop heads: targets of backward branches inside the function
         let heads: std::collections::HashSet<u32> = addrs
@@ -1204,6 +1390,10 @@ impl<'a, 'f> Lifter<'a, 'f> {
                         let t = self.rel_target(i);
                         self.call_to(i, t, None);
                     }
+                    Some(t) if self.can_inline(t) => {
+                        self.inline_call(i, t);
+                        return true;
+                    }
                     Some(t) => {
                         let v = self.iconst(I32, t as i64);
                         self.call_to(i, v, Some(t));
@@ -1224,6 +1414,11 @@ impl<'a, 'f> Lifter<'a, 'f> {
                 let sp = self.reg(4);
                 let sp = self.b.ins().iadd_imm_s(sp, 4 + n);
                 self.set_reg(4, sp);
+                // an inlined function's: on in its caller, the state in its variables
+                if let Some(cont) = self.inline_ret {
+                    self.b.ins().jump(cont, &[]);
+                    return true;
+                }
                 self.store_state();
                 self.b.ins().return_(&[]);
                 return true;

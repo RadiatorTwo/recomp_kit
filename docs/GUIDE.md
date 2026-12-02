@@ -256,7 +256,13 @@ In this order:
    address for every piece of machine code, `jit::guest_at`). `<PREFIX>_DUMP=<hex>` shows a
    function's machine code with the guest addresses (`<PREFIX>_DUMP_CLIF=1` the IR as well).
    With Recoil the time was then almost never in the game code itself but in what the lifter
-   made of it. x87 runs now have a version of their own for the usual control words (53/64
+   made of it. Small functions (up to 24 instructions, not hooked, left only by `ret`) are
+   lifted into their callers at each direct call (`Lifter::inline_call`): no state stored and
+   loaded around the call, ~100 host instructions saved each time (POD Gold's lighting called
+   a 6-instruction function 31 million times a second: 156 -> 238 fps; `<PREFIX>_NO_INLINE=1`
+   turns it off). Several `tween::Statics` each keep a buffer of their own (one shared buffer
+   never matched their sizes, and every picture copied the whole range there and back).
+   x87 runs now have a version of their own for the usual control words (53/64
    bit, round to nearest, `<PREFIX>_NO_USUAL87=1` turns it off), and flags are only computed
    where they are read (`<PREFIX>_FLAGS_ALL=1` turns that off). In a cached x87 run TOP is
    read once and every later slot is that plus a constant (no `(top + 1) & 7` chain per fld),
