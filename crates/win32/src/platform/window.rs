@@ -192,7 +192,7 @@ pub fn pump(wait: Duration) {
         if h.app.options.is_some() {
             let clock = super::kernel32::guest_us();
             super::dinput::poll();
-            let mut held = super::dinput::menu_state().0;
+            let mut held = super::dinput::menu_state(OPTIONS_BUTTONS).0.buttons();
             while h.app.options.is_some() {
                 h.app.catch_cursor();
                 let _ = h
@@ -206,9 +206,19 @@ pub fn pump(wait: Duration) {
             super::dinput::forget_presses();
             super::kernel32::set_guest_us(clock);
         }
-        // a pad's Start is the Escape key (pause), or what the game says (Enter in its menus);
-        // let go as the key it went down as
-        if let Some((down, key)) = super::dinput::poll().and_then(|down| {
+        // player 1's Start (the pause); a menu takes it from the pad that works it
+        static START: Mutex<(bool, bool)> = Mutex::new((false, false));
+        if let Some(down) = super::dinput::poll() {
+            START.lock().unwrap().0 = down;
+        }
+        pad_keys(&mut h.app.input);
+        let step = super::menupad::step(&mut h.app.input);
+        // Start is the Escape key (pause), or what the game says (Enter in its menus); let go
+        // as the key it went down as
+        let mut start = START.lock().unwrap();
+        let down = if step.menu { step.start } else { start.0 };
+        if down != start.1 {
+            start.1 = down;
             use crate::game::PadStart;
             static START_KEY: Mutex<Option<KeyCode>> = Mutex::new(None);
             let mut k = START_KEY.lock().unwrap();
@@ -219,18 +229,16 @@ pub fn pump(wait: Duration) {
                     PadStart::Nothing => None,
                 };
             }
-            k.map(|key| (down, key))
-        }) {
-            let (vk, scan) = vk_of(key).unwrap();
-            h.app.input.push_back(Input::Key {
-                vk,
-                scan,
-                down,
-                repeat: false,
-            });
+            if let Some((vk, scan)) = k.and_then(vk_of) {
+                h.app.input.push_back(Input::Key {
+                    vk,
+                    scan,
+                    down,
+                    repeat: false,
+                });
+            }
         }
-        pad_keys(&mut h.app.input);
-        let step = super::menupad::step(&mut h.app.input);
+        drop(start);
         h.app.pad_focus = step.focus;
         if let (Some(o), Some(gl)) = (step.overlay, &mut h.app.gl) {
             let (w, hh) = (super::dialog::OV_W as u32, super::dialog::OV_H as u32);
@@ -241,6 +249,10 @@ pub fn pump(wait: Duration) {
         h.app.catch_cursor();
     });
 }
+
+/// More buttons that take the pad's turn in the settings menu (X unbinds, LB/RB the page;
+/// `options_pad`), besides `dinput`'s menu buttons.
+const OPTIONS_BUTTONS: u32 = (1 << 4) | (1 << 6) | (1 << 7);
 
 /// The first pad's buttons as keys while the game asks for them (`Game::pad_keys`: its menus
 /// that know the keyboard); the left stick counts as the D-pad. A key goes down with its button
@@ -1256,7 +1268,7 @@ impl App {
     fn options_pad(&mut self, held: u32) -> u32 {
         use super::options::PadMenu;
         let start = super::dinput::poll() == Some(true);
-        let (now, _) = super::dinput::menu_state();
+        let now = super::dinput::menu_state(OPTIONS_BUTTONS).0.buttons();
         let Some(m) = &mut self.options else {
             return now;
         };

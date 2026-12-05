@@ -59,6 +59,12 @@ EXE's function list belongs in the game's repository, not here).
 
 ## Layout
 
+- `crates/gilrs-core`: a patched copy of the published gilrs-core 0.6.8 (Apache-2.0/MIT),
+  used through `[patch.crates-io]` (kit and template): Windows Gaming Input hotplug order,
+  disconnect releases everything, Steam Input's pad without stuck buttons and with vibration.
+  `PATCH-NOTES.md` lists the changes; `gilrs_core::set_trace` follows pad logging. Excluded
+  from the workspace; `tools/new-game.ps1` copies it.
+
 - `crates/recomp`: the core, no game and no Windows in it.
   - `image.rs` PE images (sections with an `exec` flag: `Image::is_code`; imports, exports,
     resources, `rebase`, `combine` for DLLs, `patch` (code bytes changed before compiling,
@@ -90,7 +96,10 @@ EXE's function list belongs in the game's repository, not here).
   start: setup, compile with cache, run), `setup.rs` (game files, CD images), `splash.rs`,
   `iso.rs`, `mpeg/`, `platform/` (kernel32, user32, gdi32, advapi32, ddraw, dsound, dinput
   (gamepads, and the system keyboard and mouse with GetDeviceData; on Windows DualSense pads
-  over HID, `dualsense.rs`), dshow, dplay, misc,
+  over HID, `dualsense.rs`; a pad per player (`assigned`, chosen in `options::player_pad`),
+  one pad at a time works the menus (`menu_pad`, with stick hysteresis), vibration
+  `dinput::rumble(player, weak, strong)` through gilrs or the DualSense's output report),
+  dshow, dplay, misc,
   window, gl, glide (the version before Future Cop's effects; global state, drawn from any
   thread with its own shared context and `Local` objects, `glFlush` only while two threads
   draw; the alpha test as vertex data), display,

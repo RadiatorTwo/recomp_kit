@@ -202,6 +202,177 @@ pub fn bloom() -> Row {
     )
 }
 
+/// Player p's pad (0 or 1): Auto (player 1 the first pad, player 2 the second, or the one the
+/// other player left), None, or one of the pads connected (for this run).
+pub fn player_pad(player: usize) -> Row {
+    use super::dinput;
+    let shown = move |(names, chosen): (Vec<(String, usize)>, [Option<usize>; 2])| {
+        let k = match chosen[player] {
+            None => 0,
+            Some(dinput::DISABLED) => 1,
+            Some(id) => names.iter().position(|e| e.1 == id).map_or(0, |k| k + 2),
+        };
+        let mut list = vec!["Auto".to_string(), "None".to_string()];
+        list.extend(names.into_iter().map(|e| e.0));
+        (list, k)
+    };
+    Row::choice(
+        ["Player 1 Pad", "Player 2 Pad"][player.min(1)],
+        "The gamepad this player uses",
+        move || shown(dinput::pad_choices()),
+        move |k| {
+            let device = match k {
+                0 => None,
+                1 => Some(dinput::DISABLED),
+                k => dinput::pad_choices().0.get(k - 2).map(|e| e.1),
+            };
+            dinput::set_player_pad(player, device);
+        },
+    )
+}
+
+/// Player p's pad vibrates (0 or 1; the game says when, `dinput::rumble`).
+pub fn vibration(player: usize) -> Row {
+    let player = player.min(1);
+    Row::on_off(
+        ["Player 1 Vibration", "Player 2 Vibration"][player],
+        "The gamepad's motors",
+        move || super::dinput::VIBRATION[player].get(),
+        move |on| {
+            super::dinput::VIBRATION[player].set(on);
+            if !on {
+                super::dinput::rumble(player, 0, 0);
+            }
+        },
+    )
+}
+
+/// Steam Input's second view of a PlayStation pad left out (`dinput::STEAM_INPUT`).
+pub fn steam_input() -> Row {
+    Row::on_off(
+        "Steam Input Fix",
+        "A PlayStation pad seen twice through Steam: only Steam's",
+        || super::dinput::STEAM_INPUT.get(),
+        |on| super::dinput::STEAM_INPUT.set(on),
+    )
+}
+
+/// The first two pads change places (`dinput::SWAP_PADS`).
+pub fn swap_pads() -> Row {
+    Row::on_off(
+        "Swap Pads",
+        "Player 1 takes the second gamepad, player 2 the first",
+        || super::dinput::SWAP_PADS.get(),
+        |on| super::dinput::SWAP_PADS.set(on),
+    )
+}
+
+/// The pictures of pad controls in binding rows (`pad_names`): Auto (by player 1's pad), Xbox,
+/// PlayStation. Only with the game's pictures (`Game::pad_glyphs`).
+pub fn button_pictures() -> Row {
+    Row::choice(
+        "Button Pictures",
+        "How pad controls are shown in bindings",
+        || {
+            let names = ["Auto", "Xbox", "PlayStation"].map(String::from);
+            (names.to_vec(), glyph_style() as usize)
+        },
+        |k| set_glyph_style(k as u32),
+    )
+}
+
+// ---- pad control pictures --------------------------------------------------------------------
+
+/// The first character marking a pad control in a binding's text (`pad_names`): one more per
+/// `dinput::CONTROLS` index (Unicode's private use area).
+const PAD_MARK: u32 = 0xe000;
+
+/// Our pad controls (`dinput::CONTROLS` indices in `mask`) as a binding row's text, one picture
+/// each when the game has them (`Game::pad_glyphs`), else their names; "-" for none.
+pub fn pad_names(mask: u32) -> String {
+    let names: Vec<String> = (0..super::dinput::CONTROLS.len() as u32)
+        .filter(|&b| mask >> b & 1 != 0)
+        .filter_map(|b| char::from_u32(PAD_MARK + b).map(String::from))
+        .collect();
+    if names.is_empty() { "-".into() } else { names.join(" ") }
+}
+
+/// A character of a binding's text: a pad control (its `dinput::CONTROLS` index).
+fn pad_control(ch: char) -> Option<usize> {
+    let k = (ch as u32).checked_sub(PAD_MARK)? as usize;
+    (k < super::dinput::CONTROLS.len()).then_some(k)
+}
+
+/// The atlas cell of each `dinput::CONTROLS` entry (`Game::pad_glyphs`).
+const CELLS: [usize; 20] = [7, 6, 1, 0, 2, 3, 4, 5, 16, 15, 14, 8, 9, 10, 11, 17, 12, 12, 13, 13];
+/// The atlas: 4 x 5 cells of 128 x 128 pixels.
+const CELL: usize = 128;
+const ATLAS: (usize, usize) = (4 * CELL, 5 * CELL);
+
+/// The choice of pictures (`button_pictures`), REG_DWORD `ControllerGlyphs`: 0 Auto, 1 Xbox, 2
+/// PlayStation (`u32::MAX` until read).
+static STYLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+fn glyph_style() -> u32 {
+    use std::sync::atomic::Ordering;
+    let v = STYLE.load(Ordering::Relaxed);
+    if v != u32::MAX {
+        return v;
+    }
+    let v = super::advapi32::value("", "ControllerGlyphs")
+        .and_then(|(_, d)| Some(u32::from_le_bytes(d.get(..4)?.try_into().ok()?)))
+        .filter(|&v| v <= 2)
+        .unwrap_or(0);
+    STYLE.store(v, Ordering::Relaxed);
+    v
+}
+
+fn set_glyph_style(v: u32) {
+    let v = v.min(2);
+    STYLE.store(v, std::sync::atomic::Ordering::Relaxed);
+    super::advapi32::set_value("", "ControllerGlyphs", 4, &v.to_le_bytes());
+}
+
+/// The atlas to draw from now (RGBA), None without the game's pictures.
+fn atlas() -> Option<&'static [u8]> {
+    use std::sync::OnceLock;
+    static ATLASES: OnceLock<[Option<Vec<u8>>; 2]> = OnceLock::new();
+    let atlases = ATLASES.get_or_init(|| {
+        let Some(png) = crate::game::game().pad_glyphs() else {
+            return [None, None];
+        };
+        png.map(|bytes| {
+            let a = decode(bytes);
+            if a.is_none() {
+                super::log!("warn: Game::pad_glyphs: not a {}x{} RGBA PNG", ATLAS.0, ATLAS.1);
+            }
+            a
+        })
+    });
+    let playstation = match glyph_style() {
+        1 => false,
+        2 => true,
+        _ => super::dinput::player_is_sony(0),
+    };
+    atlases[playstation as usize].as_deref()
+}
+
+fn decode(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().ok()?;
+    let mut px = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut px).ok()?;
+    if (info.width as usize, info.height as usize) != ATLAS || info.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    px.truncate(info.buffer_size());
+    Some(px)
+}
+
+/// A pad control's picture's side at a text scale (overlay pixels).
+fn glyph_size(scale: i32) -> i32 {
+    10 * scale
+}
+
 /// Window sizes offered (those that fit the display): 4:3, then 16:9 (widescreen).
 const SIZES: [(u32, u32); 11] = [
     (960, 720),
@@ -673,9 +844,54 @@ impl Canvas {
         self.fill([r[2] - 1, r[1] + 1, r[2], r[3] - 1], c);
     }
 
+    /// A pad control's picture (atlas `cell`) with its top left at (x, y), `size` pixels.
+    fn picture(&mut self, atlas: &[u8], cell: usize, x: i32, y: i32, size: i32) {
+        let (cx, cy) = (cell % 4 * CELL, cell / 4 * CELL);
+        for py in 0..size {
+            for px in 0..size {
+                // the mean of the atlas pixels this pixel covers
+                let span = |p: i32| (p as usize * CELL / size as usize, ((p + 1) as usize * CELL / size as usize).max(p as usize * CELL / size as usize + 1));
+                let ((x0, x1), (y0, y1)) = (span(px), span(py));
+                let mut sum = [0u32; 4];
+                for sy in y0..y1 {
+                    for sx in x0..x1 {
+                        let o = ((cy + sy) * ATLAS.0 + cx + sx) * 4;
+                        let a = atlas[o + 3] as u32;
+                        for i in 0..3 {
+                            sum[i] += atlas[o + i] as u32 * a;
+                        }
+                        sum[3] += a;
+                    }
+                }
+                let n = ((x1 - x0) * (y1 - y0)) as u32;
+                if sum[3] == 0 {
+                    continue;
+                }
+                let rgb = |i: usize| sum[i] / sum[3];
+                let c = (sum[3] / n) << 24 | rgb(0) << 16 | rgb(1) << 8 | rgb(2);
+                self.put(x + px, y + py, c);
+            }
+        }
+    }
+
     /// Text at `scale` with its top left at (x, y).
     fn text(&mut self, mut x: i32, y: i32, s: &str, c: u32, scale: i32) {
         for ch in s.chars() {
+            if let Some(k) = pad_control(ch) {
+                match atlas() {
+                    Some(a) => {
+                        let size = glyph_size(scale);
+                        self.picture(a, CELLS[k], x, y + 4 * scale - size / 2, size);
+                        x += size + scale;
+                    }
+                    None => {
+                        let name = super::dinput::CONTROLS[k];
+                        self.text(x, y, name, c, scale);
+                        x += (text_width(name) + 1) * scale;
+                    }
+                }
+                continue;
+            }
             let Some((g, l, w)) = glyph(ch) else {
                 x += 3 * scale;
                 continue;
@@ -727,7 +943,30 @@ fn glyph(ch: char) -> Option<(&'static [u8; 8], i32, i32)> {
     Some((g, l, r - l + 1))
 }
 
+/// Text's width at scale 1 (a pad control's picture at scale 2's size halved).
 fn text_width(s: &str) -> i32 {
-    let w: i32 = s.chars().map(|ch| glyph(ch).map_or(3, |g| g.2 + 1)).sum();
+    let w: i32 = s
+        .chars()
+        .map(|ch| match pad_control(ch) {
+            Some(_) if atlas().is_some() => glyph_size(1) + 1,
+            Some(k) => text_width(super::dinput::CONTROLS[k]) + 1,
+            None => glyph(ch).map_or(3, |g| g.2 + 1),
+        })
+        .sum();
     (w - 1).max(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pad_controls_in_text() {
+        assert_eq!(pad_names(0), "-");
+        let t = pad_names(1 << 3 | 1 << 0);
+        let controls: Vec<_> = t.chars().filter_map(pad_control).collect();
+        assert_eq!(controls, [0, 3]);
+        assert_eq!(pad_control('A'), None);
+        assert_eq!(CELLS.len(), super::super::dinput::CONTROLS.len());
+    }
 }

@@ -13,7 +13,8 @@ pub struct Setting {
 }
 
 impl Setting {
-    /// `value`: the registry value's name; `env`: the switch without the prefix.
+    /// `value`: the registry value's name; `env`: the switch without the prefix ("": none,
+    /// new settings have no switch: they live in the port's menu).
     pub const fn new(value: &'static str, env: &'static str, default: bool) -> Setting {
         Setting {
             on: AtomicU8::new(2),
@@ -29,10 +30,11 @@ impl Setting {
             return e == 1;
         }
         // no game folder, no registry (the Linux start window draws with the game's GL code)
-        if !super::has_game_dir() && recomp::config::env(self.env).is_none() {
+        let env = (!self.env.is_empty()).then(|| recomp::config::env(self.env)).flatten();
+        if !super::has_game_dir() && env.is_none() {
             return self.default;
         }
-        let on = match recomp::config::env(self.env) {
+        let on = match env {
             Some(v) => v != "0",
             None => advapi32::value("", self.value)
                 .map_or(self.default, |(_, d)| d.first().is_some_and(|&b| b != 0)),

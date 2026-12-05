@@ -137,6 +137,17 @@
   arithmetic, 1000 programs, NaNs compared as NaNs in floats too). Motorhead: 0x456d4c (the
   renderer's polygons) 21.8% -> 20.3% of a race before it went to Rust.
 
+- Gamepads from future_rust_cop (2026-12-05, its work up to 0.17.0): the patched gilrs-core
+  (`crates/gilrs-core`, Windows Gaming Input hotplug and Steam Input fixes), a pad per player
+  (`options::player_pad`), Swap Pads, Steam Input Fix, one pad at a time in menus with stick
+  hysteresis and faster repeat (300/120 ms), Start from the menus' pad, A without a chosen
+  item takes the one under the mouse; vibration `dinput::rumble` (gilrs, DualSense output
+  report USB and Bluetooth), `options::vibration`; button pictures in binding rows
+  (`options::pad_names`, `Game::pad_glyphs`, `options::button_pictures`). Left in
+  future_rust_cop: where its game vibrates (`rumble.rs`), its profiles and bindings; its
+  test switches for the motors (`FCOP_RUMBLE_TEST`, `_SWAP`) wait for command-line arguments
+  (Next 0).
+
 ## Open code fixes (known from future_rust_cop, not yet in the kit)
 
 - `glide.rs`: check how batches are uploaded (glBufferSubData, no map per batch; the kit

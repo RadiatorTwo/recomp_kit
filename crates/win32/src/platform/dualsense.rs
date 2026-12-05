@@ -17,6 +17,14 @@
 //! 9 0x01 PS, 0x02 touchpad click. Short data: 0...3 sticks, 4 and 5 as 7 and 8, 6 PS /
 //! touchpad, 7 L2, 8 R2.
 //!
+//! Vibration (`dinput::rumble`, as SDL's and Linux's drivers send it): output report 0x02 over
+//! USB (48 bytes), 0x31 over Bluetooth (78 bytes: a sequence number in the high nibble of
+//! byte 1, 0x10 in byte 2, a CRC-32 of 0xa2 and bytes 0...73 at the end); both from their
+//! common part on: flags 0 (0x02 haptics select, 0x01 the older compatible vibration), flags 1,
+//! right (weak) motor, left (strong) motor, ..., flags 2 at +38 (0x04 the compatible vibration
+//! of firmware 2.24 and later: feature report 0x20, its update version at 44; the Edge always).
+//! Sent by the pad's reading thread whenever the motors change.
+//!
 //! Our buttons (`dinput`'s numbers): cross A, circle B, square X, triangle Y, L1/R1, create and
 //! the touchpad click Back (map), L3, R3, the D-pad; L2/R2 as the triggers; options is Start.
 //! `<PREFIX>_PAD_LOG=1` logs pads found and lost.
@@ -45,6 +53,8 @@ struct Slot {
     name: &'static str,
     state: State,
     pressed: u32,
+    /// the motors wanted: right (weak), left (strong)
+    rumble: (u8, u8),
 }
 
 static SLOTS: Mutex<Vec<Slot>> = Mutex::new(Vec::new());
@@ -61,6 +71,13 @@ pub fn start() {
             .name("dualsense".into())
             .spawn(scan);
     });
+}
+
+/// Pad n's motors: right (weak, high), left (strong, deep), 0...255.
+pub fn set_rumble(n: usize, right: u8, left: u8) {
+    if let Some(e) = SLOTS.lock().unwrap().iter_mut().find(|e| e.n == n) {
+        e.rumble = (right, left);
+    }
 }
 
 /// The pads read now: number, name, state, buttons pressed since the last call (also those
@@ -108,10 +125,18 @@ fn scan() {
                     f[0] = 0x05;
                     let _ = dev.get_feature_report(&mut f);
                 }
+                // which compatible vibration the firmware takes
+                let v2 = product == 0x0df2 || {
+                    let mut f = [0u8; 64];
+                    f[0] = 0x20;
+                    dev.get_feature_report(&mut f)
+                        .is_ok_and(|len| len >= 46 && u16::from_le_bytes([f[44], f[45]]) >= 0x0224)
+                };
                 if log_on() {
                     log!(
-                        "pad: {name} found ({})",
-                        if bt { "Bluetooth" } else { "USB" }
+                        "pad: {name} found ({}, vibration {})",
+                        if bt { "Bluetooth" } else { "USB" },
+                        if v2 { 2 } else { 1 }
                     );
                 }
                 let n = next;
@@ -122,20 +147,81 @@ fn scan() {
                     name,
                     state: State::default(),
                     pressed: 0,
+                    rumble: (0, 0),
                 });
+                let out = Output { bt, v2, seq: 0 };
                 let _ = std::thread::Builder::new()
                     .name("dualsense pad".into())
-                    .spawn(move || read_pad(dev, n));
+                    .spawn(move || read_pad(dev, n, out));
             }
         }
         std::thread::sleep(Duration::from_secs(2));
     }
 }
 
-fn read_pad(dev: hidapi::HidDevice, n: usize) {
+/// How a pad takes its output report.
+struct Output {
+    bt: bool,
+    v2: bool,
+    seq: u8,
+}
+
+impl Output {
+    /// The output report setting the motors (right weak, left strong).
+    fn report(&mut self, right: u8, left: u8) -> Vec<u8> {
+        let (mut r, common) = if self.bt {
+            let mut r = vec![0u8; 78];
+            r[0] = 0x31;
+            r[1] = self.seq << 4;
+            self.seq = (self.seq + 1) & 0xf;
+            r[2] = 0x10;
+            (r, 3)
+        } else {
+            let mut r = vec![0u8; 48];
+            r[0] = 0x02;
+            (r, 1)
+        };
+        r[common] = 0x02 | if self.v2 { 0 } else { 0x01 };
+        r[common + 2] = right;
+        r[common + 3] = left;
+        if self.v2 {
+            r[common + 38] = 0x04;
+        }
+        if self.bt {
+            let crc = crc32(&[&[0xa2], &r[..74]]);
+            r[74..].copy_from_slice(&crc.to_le_bytes());
+        }
+        r
+    }
+}
+
+/// CRC-32 (as zlib's) of the parts one after another.
+fn crc32(parts: &[&[u8]]) -> u32 {
+    let mut c = !0u32;
+    for &b in parts.iter().flat_map(|p| p.iter()) {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+fn read_pad(dev: hidapi::HidDevice, n: usize, mut out: Output) {
     let mut buf = [0u8; 128];
+    let mut sent = (0u8, 0u8);
     loop {
-        match dev.read_timeout(&mut buf, 500) {
+        // the motors as wanted now (the pad sends a report every few ms, so this is soon)
+        let wanted = SLOTS.lock().unwrap().iter().find(|e| e.n == n).map_or(sent, |e| e.rumble);
+        if wanted != sent {
+            if dev.write(&out.report(wanted.0, wanted.1)).is_ok() {
+                sent = wanted;
+            }
+            if log_on() {
+                log!("pad: DualSense motors {} {}", wanted.0, wanted.1);
+            }
+        }
+        match dev.read_timeout(&mut buf, 16) {
             Ok(0) => {}
             Ok(len) => {
                 if let Some(s) = parse(&buf[..len]) {
@@ -216,6 +302,25 @@ mod tests {
             r[1 + i] = v;
         }
         r
+    }
+
+    #[test]
+    fn crc() {
+        assert_eq!(crc32(&[b"1234", b"56789"]), 0xcbf4_3926);
+    }
+
+    #[test]
+    fn output_reports() {
+        let r = Output { bt: false, v2: true, seq: 0 }.report(255, 194);
+        assert_eq!((r.len(), r[0], r[1], r[3], r[4], r[39]), (48, 0x02, 0x02, 255, 194, 0x04));
+        let mut o = Output { bt: true, v2: false, seq: 0 };
+        let r = o.report(0, 80);
+        assert_eq!(
+            (r.len(), r[0], r[1], r[2], r[3], r[5], r[6], r[41]),
+            (78, 0x31, 0, 0x10, 0x03, 0, 80, 0)
+        );
+        assert_eq!(u32::from_le_bytes(r[74..].try_into().unwrap()), crc32(&[&[0xa2], &r[..74]]));
+        assert_eq!(o.report(0, 0)[1], 0x10);
     }
 
     #[test]

@@ -13,9 +13,15 @@ win32 = { path = "crates/win32" }
 [workspace]
 resolver = "3"
 members = [".", "crates/recomp", "crates/win32", "crates/indeo", "crates/tools"]
+exclude = ["crates/gilrs-core"]
 
 # KIT_WORKSPACE (new-game.ps1 puts recomp_kit's [workspace.package] and
 # [workspace.dependencies] here)
+
+# gilrs-core with fixes for Windows Gaming Input (hotplug, Steam Input, vibration):
+# crates/gilrs-core/PATCH-NOTES.md
+[patch.crates-io]
+gilrs-core = { path = "crates/gilrs-core" }
 
 [features]
 # test-only debug commands, never in a release: cargo build --release --features cheats

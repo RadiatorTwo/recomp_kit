@@ -20,6 +20,8 @@ glutin-winit = "0.5"
 glow = "0.18.0"
 raw-window-handle = "0.6"
 gilrs = "0.11.2"
+# the patched copy (workspace [patch.crates-io]), for its trace switch
+gilrs-core = "0.6.8"
 png = "0.18"
 miniz_oxide = "0.8"
 md-5 = "0.11"

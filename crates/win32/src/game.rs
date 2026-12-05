@@ -169,6 +169,14 @@ pub trait Game: Sync {
         "F12"
     }
 
+    /// Pictures of the pad's controls for binding rows (`options::pad_names`): PNG atlases,
+    /// Xbox then PlayStation, RGBA 512 x 640, 4 x 5 cells of 128 x 128 in rows: A/cross,
+    /// B/circle, X/square, Y/triangle; LB, RB, LT, RT; D-pad up, down, left, right; left stick,
+    /// right stick, L3, R3; Back/Create, Start/Options, two unused. None: the controls' names.
+    fn pad_glyphs(&self) -> Option<[&'static [u8]; 2]> {
+        None
+    }
+
     /// The pages of the port's settings menu (`options`): none, no menu.
     fn options(&self) -> Vec<crate::platform::options::Page> {
         Vec::new()

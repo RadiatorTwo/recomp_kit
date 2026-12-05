@@ -561,6 +561,23 @@ moved per frame step too fast with a held button: one tap one step, then a pause
 (motorhead_rust `controls::menu_step`). The log describes every pad once (name, vendor and
 product, gilrs' mapping, the codes of RT/LT and the Z axes) and a trigger's first move: what
 a player's report of "triggers do nothing" needs.
+Pads and players: player 1 takes the first pad and player 2 the second unless the menu
+chooses (`options::player_pad(p)`: Auto, None or one of the pads connected; a chosen pad away
+is never replaced by another); `options::swap_pads()` swaps the first two and
+`options::steam_input()` leaves out a PlayStation pad Steam Input shows a second time. Put
+these on a Controls page. In menus one pad works them at a time (the first to press a menu
+button or move its stick, until it lets go), and Start comes from that pad there; in play it
+is player 1's.
+Vibration: the port says when (`dinput::rumble(player, weak, strong)`, 0...255, holds until
+the next call; the game's force feedback, or where another version of the game vibrates; see
+future_rust_cop `rumble.rs`); the kit sends it through gilrs (Windows.Gaming.Input with
+strong and weak swapped, as an Xbox One Elite pad had them; evdev; IOKit) or the DualSense's
+own output report. `options::vibration(p)` turns it off per player.
+Button pictures: bindings whose text is made with `options::pad_names(mask)` show each pad
+control as a picture when the game gives two atlases (`Game::pad_glyphs`: Xbox and
+PlayStation PNGs, the layout in its doc), else by name; `options::button_pictures()` chooses
+Auto (by player 1's pad), Xbox or PlayStation. The pictures are the game's own art: never
+official platform artwork.
 
 ## 9. Sound, video, network, installation
 
