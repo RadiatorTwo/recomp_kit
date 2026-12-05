@@ -156,6 +156,9 @@
   Play (`--prepare`: the kit's game shows compiling in its start window). Template: the game
   crate is a library (`src/lib.rs`) for the launcher. new-game.ps1 copied the kit's
   `[patch.crates-io]` a second time into a new project (fixed).
+- Launcher: settings before the first start (2026-12-05, from rustcoil's launcher): not set
+  up yet, the game folder is named for the registry all the same (`game_files/<folder>`,
+  made at the first change); the install fills that folder, the settings stay.
 
 ## Open code fixes (known from future_rust_cop, not yet in the kit)
 

@@ -584,7 +584,9 @@ official platform artwork.
 `crates/launcher` (egui): a program next to the game's that installs the game from a CD image
 the player picks (`setup::install_image`; one found in `game_files` or next to it is offered),
 shows the pages of `Game::options` as tabs (outside the game: each row's choices and the one
-saved, `Row::saved_choices` / `choose_saved`, saved at once), backs up and restores the game
+saved, `Row::saved_choices` / `choose_saved`, saved at once; before the game is set up too:
+into `game_files/<Identity::folder>`, made at the first change, where the install puts the game
+later, as in rustcoil), backs up and restores the game
 folder's saves and settings (registry.txt, savestate, `Identity::game_files`; into `backups/`
 next to it, the replaced files backed up first) and starts the game (Play), then closes. Its
 own file: `launcher.cfg` (the image). The game's tools go in as extra tabs (`Launcher::tabs`).

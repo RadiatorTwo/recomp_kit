@@ -85,6 +85,11 @@ pub fn run(l: Launcher) -> eframe::Result {
     )
 }
 
+/// The game folder the game is (or will be) set up in, where its settings are saved.
+fn settings_dir() -> PathBuf {
+    win32::setup::root().join(win32::game::id().folder)
+}
+
 /// The launcher's folder: its settings, its backups and the game's program.
 fn home() -> PathBuf {
     std::env::current_exe()
@@ -117,7 +122,8 @@ struct App {
     settings: saves::Settings,
     /// the game's EXE, when it is set up
     exe: Option<PathBuf>,
-    /// `Game::options` without what needs the running game; made once the game is set up
+    /// `Game::options` without what needs the running game (also before the game is set up:
+    /// they are saved into the game folder, made for them)
     pages: Vec<Page>,
     backups: Vec<String>,
     backup: usize,
@@ -151,9 +157,24 @@ impl App {
             ctx: ctx.clone(),
             ask_restore: false,
         };
-        if let Some(exe) = win32::setup::installed(&win32::setup::root()) {
-            app.installed(exe);
+        match win32::setup::installed(&win32::setup::root()) {
+            Some(exe) => app.installed(exe),
+            // the settings before the first start: in the folder the game will be set up in
+            None => {
+                win32::platform::set_game_dir(settings_dir());
+            }
         }
+        app.pages = app
+            .l
+            .game
+            .options()
+            .into_iter()
+            .map(|mut p| {
+                p.rows.retain(|r| !r.run_only && !matches!(r.kind, win32::platform::options::Kind::Bind(..)));
+                p
+            })
+            .filter(|p| !p.rows.is_empty())
+            .collect();
         app.refresh_backups();
         if app.exe.is_none() && app.settings.image.is_empty() {
             let (tx, ctx) = (app.tx.clone(), ctx.clone());
@@ -167,21 +188,11 @@ impl App {
         app
     }
 
-    /// The game is set up: its settings can be read (the registry is the game folder's).
+    /// The game is set up: its settings are its folder's registry (when the launcher started
+    /// before the game was set up, the folder was named already: the same one).
     fn installed(&mut self, exe: PathBuf) {
         let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
         win32::platform::set_game_dir(dir);
-        self.pages = self
-            .l
-            .game
-            .options()
-            .into_iter()
-            .map(|mut p| {
-                p.rows.retain(|r| !r.run_only && !matches!(r.kind, win32::platform::options::Kind::Bind(..)));
-                p
-            })
-            .filter(|p| !p.rows.is_empty())
-            .collect();
         self.exe = Some(exe);
     }
 
@@ -347,6 +358,7 @@ impl App {
             i.viewport().monitor_size.map_or((1920, 1080), |s| ((s.x * ppp) as u32, (s.y * ppp) as u32))
         });
         let page = &self.pages[k];
+        let mut error = None;
         look.section(ui, page.title);
         look.note(ui, "Saved at once; the game uses them at its next start. Point at a name for what it does.");
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -372,11 +384,18 @@ impl App {
                         }
                     });
                     if chosen != cur {
-                        row.choose_saved(chosen, display);
+                        // not set up yet: the game folder is made for the settings
+                        match std::fs::create_dir_all(win32::platform::game_dir()) {
+                            Ok(()) => row.choose_saved(chosen, display),
+                            Err(e) => error = Some(format!("Cannot make {}: {e}", win32::platform::game_dir().display())),
+                        }
                     }
                 });
             }
         });
+        if let Some(e) = error {
+            self.say(e, true);
+        }
     }
 
     fn saves_tab(&mut self, ui: &mut egui::Ui) {
