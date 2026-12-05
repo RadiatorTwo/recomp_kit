@@ -142,8 +142,59 @@ pub fn found_image(root: &Path) -> Option<PathBuf> {
 /// into `root`'s layout, then set up as at a start. Returns the EXE's path.
 pub fn install_image(image: &Path, root: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    from_image(image, root)?;
-    game_exe(root)
+    from_image(&data_track(image), root)?;
+    let exe = game_exe(root)?;
+    music(root, Some(image));
+    Ok(exe)
+}
+
+/// The image file that holds the file system: a .cue sheet's first file (its data track),
+/// else the image itself.
+fn data_track(image: &Path) -> PathBuf {
+    if !image.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue")) {
+        return image.to_path_buf();
+    }
+    let dir = image.parent().unwrap_or(Path::new("."));
+    std::fs::read_to_string(image)
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|l| {
+                let l = l.trim();
+                l.get(..5).filter(|k| k.eq_ignore_ascii_case("FILE "))?;
+                let name = l[5..].trim();
+                let name = match name.strip_prefix('"') {
+                    Some(n) => n.split('"').next()?,
+                    None => name.split_whitespace().next()?,
+                };
+                Some(dir.join(name))
+            })
+        })
+        .unwrap_or_else(|| image.to_path_buf())
+}
+
+/// The CD's music into `root`'s Music folder once (`crate::music`): from the image the player
+/// chose, else from one in `root` or next to our program. Without one the game has no music.
+pub fn music(root: &Path, image: Option<&Path>) {
+    let dir = root.join(crate::music::FOLDER);
+    if crate::music::done(&dir) {
+        return;
+    }
+    let chosen = image.and_then(|i| {
+        let cue = i.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue")) && i.is_file();
+        if cue { Some(i.to_path_buf()) } else { crate::music::find_cue(i.parent()?, 0) }
+    });
+    let Some(cue) = chosen
+        .or_else(|| crate::music::find_cue(root, 6))
+        .or_else(|| home().and_then(|h| crate::music::find_cue(&h, 0)))
+    else {
+        eprintln!("setup: no CD image with music (.cue) found; the game runs without music");
+        return;
+    };
+    eprintln!("setup: taking the music from {}", cue.display());
+    let progress = |n| crate::splash::status(&format!("Taking the music from the CD image... {n}%"));
+    if let Err(e) = crate::music::extract(&cue, &dir, &progress) {
+        eprintln!("setup: the music: {e}");
+    }
 }
 
 /// The game is set up in `root` (its EXE in the game folder): that EXE.

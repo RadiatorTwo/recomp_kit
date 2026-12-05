@@ -318,7 +318,7 @@ impl App {
         match self.game_dir() {
             Some(dir) => look.note(ui, &format!("Installed in {}", dir.display())),
             None => {
-                look.note(ui, "An image of the game's CD (.iso, .bin, .img, .mdf): installed at the first Play, never changed.");
+                look.note(ui, "An image of the game's CD (.cue with its .bin files, .iso, .bin, .img, .mdf): the game and its music installed at the first Play, the image never changed.");
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.image)
@@ -327,7 +327,7 @@ impl App {
                     );
                     if look.button(ui, "Browse").clicked()
                         && let Some(p) = rfd::FileDialog::new()
-                            .add_filter("CD image", &["iso", "bin", "img", "mdf"])
+                            .add_filter("CD image", &["cue", "iso", "bin", "img", "mdf"])
                             .pick_file()
                     {
                         self.settings.image = p.display().to_string();

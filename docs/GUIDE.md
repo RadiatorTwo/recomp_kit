@@ -629,8 +629,11 @@ fcop_plain_launcher`, the launcher started from the folder with `game_files`.
   the Windows folder). Only an EXE with a known SHA-256 counts (launchers often have the same
   name, like Recoil's `Westwood\RECOIL\Recoil3Dfx.exe`). A CD check that looks for a video file
   is better passed with `code_patches`, so the game also runs without videos (Recoil
-  0x42e78a). CD music (`cdaudio.rs`): the .cue in the game folder, in `game_files` (2 levels
-  deep) or next to the program. The CD device answers `mciSendCommandA` and
+  0x42e78a). CD music: taken once from a .cue with its .bin files as Ogg Vorbis into
+  `game_files/Music` (`music.rs`: `trackNN.ogg`, `tracks.txt` with every track's type and
+  length written last; `setup::music` at the launcher's install and at every start while it
+  is missing: the .cue in `game_files` (6 levels deep) or next to the program). After that the
+  image is not needed for the music; `cdaudio.rs` plays only these files. The CD device answers `mciSendCommandA` and
   `mciSendStringA` ("open cdaudio", "set cdaudio time format msf", "play cdaudio from .. to
   ..", "status cdaudio ..."). The string form knows only the device type `cdaudio`, no
   aliases.

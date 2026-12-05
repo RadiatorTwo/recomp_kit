@@ -9,6 +9,7 @@ pub mod game;
 pub mod iscab;
 pub mod iso;
 pub mod mpeg;
+pub mod music;
 pub mod platform;
 pub mod run;
 pub mod setup;

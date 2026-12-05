@@ -159,6 +159,11 @@
 - Launcher: settings before the first start (2026-12-05, from rustcoil's launcher): not set
   up yet, the game folder is named for the registry all the same (`game_files/<folder>`,
   made at the first change); the install fills that folder, the settings stay.
+- CD music as Ogg Vorbis (2026-12-05, from rustcoil): the audio tracks of a .cue/.bin are
+  taken once into `game_files/Music` (`win32::music`, vorbis_rs, quality 0.4: Recoil's 290 MB
+  in ~5 s to 26 MB); `cdaudio` plays only these, no longer the .bin files, so the image may
+  be anywhere or gone. At the launcher's install (`setup::install_image`, now also from a
+  .cue: its data track) and at every start while missing (`setup::music`).
 
 ## Open code fixes (known from future_rust_cop, not yet in the kit)
 
