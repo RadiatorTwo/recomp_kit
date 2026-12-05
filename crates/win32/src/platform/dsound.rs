@@ -296,6 +296,11 @@ struct Stream {
     played: u64,
     gain: f32,
     paused: bool,
+    /// frames the output wanted while the queue was empty after the stream had begun
+    dry: u64,
+    /// gaps heard (the queue empty, then more came: the writer was too slow) and their frames
+    gaps: u32,
+    missed: u64,
 }
 
 impl Stream {
@@ -304,8 +309,11 @@ impl Stream {
             return;
         }
         let step = self.rate as f64 / out_rate as f64;
-        for o in out.iter_mut() {
+        for (k, o) in out.iter_mut().enumerate() {
             let (Some(a), b) = (self.queue.front().copied(), self.queue.get(1).copied()) else {
+                if self.played > 0 {
+                    self.dry += (out.len() - k) as u64;
+                }
                 break;
             };
             let b = b.unwrap_or(a);
@@ -331,12 +339,24 @@ pub fn stream_start(rate: u32) {
         played: 0,
         gain: 1.0,
         paused: false,
+        dry: 0,
+        gaps: 0,
+        missed: 0,
     });
 }
 
 /// Queue samples for the stream.
 pub fn stream_push(frames: &[[f32; 2]]) {
+    let out_rate = mixer().out_rate;
     if let Some(s) = &mut mixer().stream {
+        if s.dry > 0 {
+            s.gaps += 1;
+            s.missed += s.dry;
+            if s.gaps <= 20 {
+                log!("warn: audio stream gap: {} frames at {out_rate} Hz", s.dry);
+            }
+            s.dry = 0;
+        }
         s.queue.extend(frames);
     }
 }
@@ -363,8 +383,14 @@ pub fn stream_pause(paused: bool) {
 }
 
 pub fn stream_stop() {
-    mixer().stream = None;
+    if let Some(s) = mixer().stream.take()
+        && s.missed > 0
+    {
+        log!("audio stream: {} gaps, {} frames missed", s.gaps, s.missed);
+    }
 }
+
+
 
 /// For a savestate's fingerprint (`savestate.rs`): the buffers' guest addresses.
 pub fn buffers() -> Vec<u32> {

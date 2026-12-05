@@ -6,7 +6,7 @@ use super::{
 };
 use recomp::rt::Cpu;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
@@ -37,6 +37,8 @@ pub enum Obj {
     Semaphore {
         count: u32,
         max: u32,
+        /// the threads waiting for it, longest first: a count released goes to them in turn
+        waiting: VecDeque<u32>,
     },
     Thread {
         id: u32,
@@ -1250,6 +1252,7 @@ fn create_semaphore(c: &mut Cpu) -> u32 {
     objects().add(Obj::Semaphore {
         count: arg(c, 1),
         max: arg(c, 2),
+        waiting: VecDeque::new(),
     })
 }
 
@@ -1257,7 +1260,7 @@ fn create_semaphore(c: &mut Cpu) -> u32 {
 pub fn semaphore_release(h: u32) -> bool {
     let mut g = objects();
     match g.map.get_mut(&h) {
-        Some(Obj::Semaphore { count, max }) if *count < *max => {
+        Some(Obj::Semaphore { count, max, .. }) if *count < *max => {
             *count += 1;
             SIGNAL.notify_all();
             true
@@ -1271,7 +1274,7 @@ fn release_semaphore(c: &mut Cpu) -> u32 {
     let (h, n, prev) = (arg(c, 0), arg(c, 1), arg(c, 2));
     let mut g = objects();
     match g.map.get_mut(&h) {
-        Some(Obj::Semaphore { count, max }) if n > 0 && *count + n <= *max => {
+        Some(Obj::Semaphore { count, max, .. }) if n > 0 && *count + n <= *max => {
             if prev != 0 {
                 mem().wr32(prev, *count);
             }
@@ -1310,10 +1313,16 @@ fn signalled(g: &mut Objects, h: u32, take: bool) -> bool {
             }
             s
         }
-        Some(Obj::Semaphore { count, .. }) => {
-            let s = *count > 0;
+        // first come, first served, as Windows hands a released count to a waiting thread: a
+        // thread gets one only when there are more than threads waiting before it. (Else a
+        // thread that releases and at once takes again kept it: POD's game thread its render
+        // lock, the sound thread then waited up to 90 ms for it and the sound had gaps.)
+        Some(Obj::Semaphore { count, waiting, .. }) => {
+            let ahead = waiting.iter().position(|&t| t == me).unwrap_or(waiting.len());
+            let s = *count as usize > ahead;
             if s && take {
                 *count -= 1;
+                waiting.retain(|&t| t != me);
             }
             s
         }
@@ -1372,6 +1381,7 @@ fn wait_for(handles: &[u32], all: bool, ms: u32) -> u32 {
         // ended by TerminateThread while waiting: it takes nothing (a semaphore taken here
         // stayed with the dead thread: POD's game thread, the shutdown then hung)
         if me.killed() {
+            stop_waiting(&mut g, handles);
             drop(g);
             me.stop_if_killed();
             unreachable!("a thread ended by TerminateThread went on");
@@ -1382,18 +1392,46 @@ fn wait_for(handles: &[u32], all: bool, ms: u32) -> u32 {
                 for &h in handles {
                     signalled(&mut g, h, true);
                 }
+                stop_waiting(&mut g, handles);
                 return if lost { WAIT_ABANDONED } else { 0 };
             }
         } else if let Some(k) = handles.iter().position(|&h| signalled(&mut g, h, false)) {
             let lost = abandoned(&g, handles[k]);
             signalled(&mut g, handles[k], true);
+            stop_waiting(&mut g, handles);
             return k as u32 + if lost { WAIT_ABANDONED } else { 0 };
+        }
+        // in line for the semaphores
+        let me_id = thread_id();
+        for &h in handles {
+            if let Some(Obj::Semaphore { waiting, .. }) = g.map.get_mut(&h)
+                && !waiting.contains(&me_id)
+            {
+                waiting.push_back(me_id);
+            }
         }
         let (ng, timed_out) = wait_signal(g, until);
         g = ng;
         if timed_out {
+            stop_waiting(&mut g, handles);
             return WAIT_TIMEOUT;
         }
+    }
+}
+
+/// Out of line for the semaphores among `handles` (the others behind it move up).
+fn stop_waiting(g: &mut Objects, handles: &[u32]) {
+    let me = thread_id();
+    let mut moved = false;
+    for &h in handles {
+        if let Some(Obj::Semaphore { waiting, .. }) = g.map.get_mut(&h) {
+            let n = waiting.len();
+            waiting.retain(|&t| t != me);
+            moved |= waiting.len() != n;
+        }
+    }
+    if moved {
+        SIGNAL.notify_all();
     }
 }
 

@@ -324,6 +324,13 @@ White. Most apply to any game of that time. Add new ones here.
 - Messages posted to a thread (PostThreadMessageA, waveOut's CALLBACK_THREAD) go only to that
   thread, the windows' messages only to the thread that made the first window: POD's sound
   thread waits in GetMessageA for MM_WOM_DONE and must not take the game's input.
+- A thread other than the window's must really wait in GetMessageA (a condvar signalled by
+  posting), and pump nothing: POD's sound thread spun there, holding the mixer's lock against
+  the audio callback, and waited for the CD's lock while MCI_PLAY read a whole track (read
+  without locks held). The stream logs "audio stream gap" when its writer was too late.
+- Semaphores first come first served, as Windows hands a released count to a waiting thread:
+  a thread that released and at once waited again kept it (POD's render lock: its sound
+  thread waited up to 90 ms, gaps in the sound).
 - .ini files (GetPrivateProfileStringA and the rest): a bare name is in the Windows folder
   (GetWindowsDirectoryA, below the game folder); writing only inside the game folder. A path
   in the installed game's folder (an .ini's "Directory=") is the game folder (`host_path`).

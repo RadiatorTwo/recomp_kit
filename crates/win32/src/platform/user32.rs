@@ -158,6 +158,22 @@ pub fn post_to_thread(tid: u32, msg: u32, wp: u32, lp: u32) {
         lp,
     };
     THREAD_MSGS.lock().unwrap().push((tid, m));
+    THREAD_POSTED.notify_all();
+}
+
+/// Signalled when a message is posted to a thread.
+static THREAD_POSTED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// GetMessageA off the window thread: wait until a message is posted to this thread, at most
+/// `wait`. (The window system is pumped only on its own thread; without the wait POD's sound
+/// thread spun, taking the mixer's lock from the audio callback all the time, and waited for
+/// the CD's lock while a track was read.)
+fn wait_thread_msg(wait: Duration) {
+    let me = super::kernel32::thread_id();
+    let t = THREAD_MSGS.lock().unwrap();
+    if !t.iter().any(|(tid, _)| *tid == me) {
+        drop(THREAD_POSTED.wait_timeout(t, wait).unwrap());
+    }
 }
 
 /// When input was last fetched (ms since start).
@@ -471,13 +487,21 @@ fn peek_message(c: &mut Cpu) -> u32 {
 
 fn get_message(c: &mut Cpu) -> u32 {
     let (p, min, max) = (arg(c, 0), arg(c, 2), arg(c, 3));
+    // only the window thread pumps the window system (and the CD's notifications)
+    let main = window::on_main();
     loop {
-        poll(Duration::ZERO);
+        if main {
+            poll(Duration::ZERO);
+        }
         if let Some(m) = take_hooked(c, min, max, true) {
             write_msg(p, &m);
             return (m.msg != WM_QUIT) as u32;
         }
-        poll(Duration::from_millis(5));
+        if main {
+            poll(Duration::from_millis(5));
+        } else {
+            wait_thread_msg(Duration::from_millis(5));
+        }
     }
 }
 

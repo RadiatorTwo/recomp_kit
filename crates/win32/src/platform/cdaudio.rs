@@ -297,7 +297,7 @@ fn mode() -> u32 {
 
 /// Play from (track, sector) to (track, sector); `window`: the one told when it ends.
 fn play(
-    st: &mut State,
+    mut st: std::sync::MutexGuard<'static, State>,
     tracks: &[Track],
     from: (u32, u32),
     to: (u32, u32),
@@ -316,15 +316,17 @@ fn play(
     );
     st.from = from;
     notify(
-        st,
+        &mut st,
         if window.is_some() {
             MCI_NOTIFY_SUPERSEDED
         } else {
             MCI_NOTIFY_ABORTED
         },
     );
+    // read without the lock: a whole track takes a while (other threads poll meanwhile)
+    drop(st);
     super::dsound::cd_play(Arc::new(read(tracks, from, to)));
-    st.notify = window;
+    state().notify = window;
     0
 }
 
@@ -371,7 +373,7 @@ pub fn mci_send_command(c: &mut Cpu) -> u32 {
                 (tracks.len() as u32, u32::MAX)
             };
             let window = (flags & MCI_NOTIFY != 0).then(|| m.rd32(p));
-            return play(&mut st, tracks, from, to, window);
+            return play(st, tracks, from, to, window);
         }
         MCI_SEEK | MCI_STOP => {
             notify(&mut st, MCI_NOTIFY_ABORTED);
@@ -510,7 +512,7 @@ pub fn mci_send_string(c: &mut Cpu) -> u32 {
                 Some(v) => position(st.format, v, tracks),
                 None => (tracks.len() as u32, u32::MAX),
             };
-            return play(&mut st, tracks, from, to, window);
+            return play(st, tracks, from, to, window);
         }
         "status" => {
             let track = after("track").and_then(|t| t.parse::<u32>().ok());
