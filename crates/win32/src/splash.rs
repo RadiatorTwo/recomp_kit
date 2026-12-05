@@ -591,9 +591,20 @@ pub fn show() {
     unix::show();
 }
 
+/// Someone else shown what happens (the launcher installs with `setup` in its own window).
+static LISTENER: std::sync::Mutex<Option<Box<dyn Fn(&str) + Send>>> = std::sync::Mutex::new(None);
+
+/// Every `status` text also goes to `f` (None: no longer).
+pub fn set_listener(f: Option<Box<dyn Fn(&str) + Send>>) {
+    *LISTENER.lock().unwrap_or_else(|e| e.into_inner()) = f;
+}
+
 /// What happens now.
 pub fn status(text: &str) {
     eprintln!("{text}");
+    if let Some(f) = &*LISTENER.lock().unwrap_or_else(|e| e.into_inner()) {
+        f(text);
+    }
     #[cfg(windows)]
     win::status(text);
     #[cfg(unix)]

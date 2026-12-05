@@ -114,8 +114,15 @@ EXE's function list belongs in the game's repository, not here).
   one turn, given by priority (SetThreadPriority), Suspend/ResumeThread at loop heads,
   `POLL` cleared while the slice lasts; Sleep(0) sleeps when others run or below normal
   priority. Glide skips texture rows downloaded again unchanged.
+- `crates/launcher`: the launcher (egui, `launcher::run`): install from a CD image
+  (`setup::install_image`), the pages of `Game::options` outside the game
+  (`Row::saved_choices` / `choose_saved`, `run_only` and binding rows left out), backups of
+  the saves (`backups/` next to it), Play; `launcher.cfg`. Its look is the game's
+  (`launcher::Look`, plain egui by default; template `launcher/src/look.rs`). GUIDE 8g. Not
+  in the template's workspace (its launcher is a workspace of its own); explicit version.
 - `crates/tools`: `rtools` (imports, missing, dis, at, smc, dialogs, iso, movie, vermap).
 - `examples/fcop_plain`: Future Cop with only its `Identity`, patch table and function list
+  (lib.rs; `launcher/` its launcher in the plain look)
   (read at run time from `FCOP_FUNCTIONS`, default ../future_rust_cop/data/functions.json): the
   check that the framework runs a real game. Run with the EXE's path as argument (a copy of the
   game files: setup and the registry write into the EXE's folder).

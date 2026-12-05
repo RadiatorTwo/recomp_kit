@@ -10,12 +10,14 @@ Built with [recomp_kit](https://github.com/RadiatorTwo/recomp_kit).
 
 You need the PC version of the game. Download the release, unpack it, and put your CD image
 (.iso or .bin) next to `mygame.exe` or copy the CD into `game_files` (see
-`game_files/README.txt`). Start `mygame.exe`.
+`game_files/README.txt`). Start `mygame-launcher.exe`
+(settings, backups, Play) or `mygame.exe`.
 
 ## Building
 
 ```text
 cargo build --release
+cargo build --release --manifest-path launcher/Cargo.toml
 ```
 
 ## License

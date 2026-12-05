@@ -579,6 +579,32 @@ PlayStation PNGs, the layout in its doc), else by name; `options::button_picture
 Auto (by player 1's pad), Xbox or PlayStation. The pictures are the game's own art: never
 official platform artwork.
 
+## 8g. The launcher
+
+`crates/launcher` (egui): a program next to the game's that installs the game from a CD image
+the player picks (`setup::install_image`; one found in `game_files` or next to it is offered),
+shows the pages of `Game::options` as tabs (outside the game: each row's choices and the one
+saved, `Row::saved_choices` / `choose_saved`, saved at once), backs up and restores the game
+folder's saves and settings (registry.txt, savestate, `Identity::game_files`; into `backups/`
+next to it, the replaced files backed up first) and starts the game (Play), then closes. Its
+own file: `launcher.cfg` (the image). The game's tools go in as extra tabs (`Launcher::tabs`).
+
+What it does is the kit's; how it looks is the game's: `launcher::Look` (fonts and style,
+background, panel, tabs, buttons, sections, dialogs), every method with egui's plain look as
+default. The template's `launcher/src/look.rs` is where a port draws it in the style of its
+own menus (future_rust_cop's launcher looks like Future Cop's menus). No picture or font of the
+game goes into it.
+
+Rows that need the running game (the pads connected now, guest memory, the window) are
+`Row::run_only`: the launcher leaves them out, and binding rows too (keys and pads are read in
+the game). The rest of a row's functions must work with only the registry.
+
+The template's launcher is a workspace of its own (egui's dependencies stay out of the game's
+Cargo.lock), using the game crate as a library (`src/lib.rs`: `GAME`):
+`cargo build --release --manifest-path launcher/Cargo.toml`, and ship `<game>-launcher` next to
+the game's program. The kit's check: `cargo build --release -p fcop_plain -p
+fcop_plain_launcher`, the launcher started from the folder with `game_files`.
+
 ## 9. Sound, video, network, installation
 
 - DirectSound and PlaySound: done (`dsound.rs`, mixed on cpal).

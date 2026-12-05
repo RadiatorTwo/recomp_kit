@@ -1,0 +1,11 @@
+[package]
+name = "fcop_plain_launcher"
+description = "The framework's launcher for fcop_plain, in egui's plain look"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fcop_plain = { path = ".." }
+launcher = { path = "../../../crates/launcher" }

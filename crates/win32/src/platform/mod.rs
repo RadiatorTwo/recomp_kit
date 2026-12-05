@@ -1144,6 +1144,12 @@ pub fn game_dir() -> &'static Path {
     GAME_DIR.get().expect("game folder not set")
 }
 
+/// Outside the game (the launcher, which edits its settings): the game folder, once. False
+/// when another one was set before.
+pub fn set_game_dir(dir: PathBuf) -> bool {
+    GAME_DIR.set(dir).is_ok()
+}
+
 /// The game folder is known (not in the start window's own process, nor before the game runs).
 pub fn has_game_dir() -> bool {
     GAME_DIR.get().is_some()

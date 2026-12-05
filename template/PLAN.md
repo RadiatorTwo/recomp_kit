@@ -27,6 +27,7 @@ Framework in `crates/`: copied from recomp_kit KITCOMMIT.
 
 - [ ] setup from the CD or a CD image (`required`, `video_marker`)
 - [ ] high resolution, widescreen, settings
+- [ ] launcher in the game's look (`launcher/src/look.rs`)
 - [ ] gamepad
 - [ ] release (tag `v*`)
 

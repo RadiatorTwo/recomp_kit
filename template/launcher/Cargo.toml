@@ -1,0 +1,25 @@
+[package]
+name = "mygame-launcher"
+description = "Launcher for GAMETITLE in Rust: installation, settings, backups"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+# its own workspace: egui's dependencies never mix with the game's
+[workspace]
+
+[[bin]]
+name = "mygame-launcher"
+path = "src/main.rs"
+
+[dependencies]
+mygame = { path = ".." }
+# the framework's launcher, copied from recomp_kit (its look is this crate's: look.rs)
+launcher = { path = "../crates/launcher" }
+
+# as the game's workspace (crates/gilrs-core/PATCH-NOTES.md)
+[patch.crates-io]
+gilrs-core = { path = "../crates/gilrs-core" }
+
+[profile.release]
+strip = true

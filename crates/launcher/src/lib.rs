@@ -1,0 +1,545 @@
+//! A launcher for a game recompiled with recomp, in egui: it installs the game from a CD image,
+//! shows the port's settings (the pages of `Game::options`, outside the game: what they save
+//! in the registry), backs up saves and starts the game. What it does is the same for every
+//! game; how it looks is the game's own (`Look`).
+//!
+//! A game's launcher is a program of its own next to the game's (`launcher/` in the template):
+//!
+//! ```ignore
+//! fn main() -> launcher::eframe::Result {
+//!     launcher::run(launcher::Launcher::new(&mygame::GAME, look::MyLook, "mygame"))
+//! }
+//! ```
+//!
+//! Its files: `launcher.cfg` (the CD image chosen) and `backups/` next to it; the game files are
+//! where the game looks for them (`win32::setup::root`).
+
+pub mod look;
+mod saves;
+
+pub use eframe::{self, egui};
+pub use look::{Look, Plain};
+
+use eframe::egui::{ComboBox, RichText, Sense, vec2};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use win32::Game;
+use win32::platform::options::Page;
+
+/// A tab of the game's own (its tools): drawn with the launcher's look; what it returns goes to
+/// the status line.
+pub struct Tab {
+    pub title: &'static str,
+    pub ui: Box<dyn FnMut(&mut egui::Ui, &dyn Look) -> Option<String>>,
+}
+
+/// What a game's launcher is made of.
+pub struct Launcher {
+    pub game: &'static dyn Game,
+    pub look: Box<dyn Look>,
+    /// the game's program next to the launcher, without ".exe": "fcop"
+    pub program: &'static str,
+    /// shown in the header: the launcher crate's `env!("CARGO_PKG_VERSION")`
+    pub version: &'static str,
+    pub icon: Option<egui::IconData>,
+    /// the game's own tabs, after the launcher's
+    pub tabs: Vec<Tab>,
+}
+
+impl Launcher {
+    pub fn new(game: &'static dyn Game, look: impl Look + 'static, program: &'static str) -> Launcher {
+        Launcher {
+            game,
+            look: Box::new(look),
+            program,
+            version: "",
+            icon: None,
+            tabs: Vec::new(),
+        }
+    }
+}
+
+/// Open the launcher's window; returns when it is closed.
+pub fn run(l: Launcher) -> eframe::Result {
+    win32::game::set(l.game);
+    let (size, min) = l.look.window_size();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(format!("{} - Launcher", win32::game::id().title))
+        .with_inner_size(size)
+        .with_min_inner_size(min);
+    if let Some(icon) = l.icon.clone() {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "launcher",
+        options,
+        Box::new(|cc| {
+            l.look.install(&cc.egui_ctx);
+            Ok(Box::new(App::new(l, &cc.egui_ctx)))
+        }),
+    )
+}
+
+/// The launcher's folder: its settings, its backups and the game's program.
+fn home() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// What a task on its own thread reports.
+enum Msg {
+    Progress(String),
+    /// a task ended well
+    Done(String),
+    Failed(String),
+    /// the game is set up: its EXE
+    Installed(PathBuf),
+    Launched,
+    /// a CD image found next to the launcher or in game_files
+    Found(PathBuf),
+}
+
+struct Status {
+    text: String,
+    error: bool,
+}
+
+struct App {
+    l: Launcher,
+    tab: usize,
+    settings: saves::Settings,
+    /// the game's EXE, when it is set up
+    exe: Option<PathBuf>,
+    /// `Game::options` without what needs the running game; made once the game is set up
+    pages: Vec<Page>,
+    backups: Vec<String>,
+    backup: usize,
+    status: Status,
+    busy: bool,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    ctx: egui::Context,
+    /// the restore waiting for the player's yes
+    ask_restore: bool,
+}
+
+impl App {
+    fn new(l: Launcher, ctx: &egui::Context) -> App {
+        let (tx, rx) = channel();
+        let mut app = App {
+            l,
+            tab: 0,
+            settings: saves::Settings::load(&home()),
+            exe: None,
+            pages: Vec::new(),
+            backups: Vec::new(),
+            backup: 0,
+            status: Status {
+                text: "Ready.".into(),
+                error: false,
+            },
+            busy: false,
+            tx,
+            rx,
+            ctx: ctx.clone(),
+            ask_restore: false,
+        };
+        if let Some(exe) = win32::setup::installed(&win32::setup::root()) {
+            app.installed(exe);
+        }
+        app.refresh_backups();
+        if app.exe.is_none() && app.settings.image.is_empty() {
+            let (tx, ctx) = (app.tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                if let Some(p) = win32::setup::found_image(&win32::setup::root()) {
+                    let _ = tx.send(Msg::Found(p));
+                    ctx.request_repaint();
+                }
+            });
+        }
+        app
+    }
+
+    /// The game is set up: its settings can be read (the registry is the game folder's).
+    fn installed(&mut self, exe: PathBuf) {
+        let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+        win32::platform::set_game_dir(dir);
+        self.pages = self
+            .l
+            .game
+            .options()
+            .into_iter()
+            .map(|mut p| {
+                p.rows.retain(|r| !r.run_only && !matches!(r.kind, win32::platform::options::Kind::Bind(..)));
+                p
+            })
+            .filter(|p| !p.rows.is_empty())
+            .collect();
+        self.exe = Some(exe);
+    }
+
+    fn game_dir(&self) -> Option<PathBuf> {
+        Some(self.exe.as_ref()?.parent()?.to_path_buf())
+    }
+
+    fn say(&mut self, text: impl Into<String>, error: bool) {
+        self.status = Status {
+            text: text.into(),
+            error,
+        };
+    }
+
+    fn refresh_backups(&mut self) {
+        self.backups = saves::list(&home().join(saves::BACKUP_DIR));
+        self.backup = self.backup.min(self.backups.len().saturating_sub(1));
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(e) = self.settings.save(&home()) {
+            self.say(format!("Cannot save the launcher's settings: {e}"), true);
+        }
+    }
+
+    /// Set the game up from the chosen image on a thread of its own; then start it with `play`.
+    fn install(&mut self, play: bool) {
+        self.save_settings();
+        self.busy = true;
+        self.say("Installing the game...", false);
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let image = PathBuf::from(self.settings.image.trim());
+        let program = self.program();
+        let exe = self.exe.clone();
+        std::thread::spawn(move || {
+            let send = |m: Msg| {
+                let _ = tx.send(m);
+                ctx.request_repaint();
+            };
+            let result = (|| {
+                let exe = match exe {
+                    Some(exe) => exe,
+                    None => {
+                        if image.as_os_str().is_empty() {
+                            return Err("Choose an image of the game's CD first.".to_string());
+                        }
+                        let (tx, ctx) = (tx.clone(), ctx.clone());
+                        win32::splash::set_listener(Some(Box::new(move |t: &str| {
+                            let _ = tx.send(Msg::Progress(t.to_string()));
+                            ctx.request_repaint();
+                        })));
+                        let exe = win32::setup::install_image(&image, &win32::setup::root());
+                        win32::splash::set_listener(None);
+                        let exe = exe?;
+                        send(Msg::Installed(exe.clone()));
+                        exe
+                    }
+                };
+                if play {
+                    if !program.is_file() {
+                        return Err(format!("The game's program is missing: {}", program.display()));
+                    }
+                    Command::new(&program)
+                        .arg(&exe)
+                        .spawn()
+                        .map_err(|e| format!("Cannot start {}: {e}", program.display()))?;
+                    send(Msg::Launched);
+                } else {
+                    send(Msg::Done("The game is installed.".into()));
+                }
+                Ok(())
+            })();
+            if let Err(e) = result {
+                send(Msg::Failed(e));
+            }
+        });
+    }
+
+    fn program(&self) -> PathBuf {
+        home().join(format!("{}{}", self.l.program, std::env::consts::EXE_SUFFIX))
+    }
+
+    fn messages(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Progress(t) => self.say(t, false),
+                Msg::Done(t) => {
+                    self.say(t, false);
+                    self.busy = false;
+                }
+                Msg::Failed(t) => {
+                    self.say(t, true);
+                    self.busy = false;
+                }
+                Msg::Installed(exe) => self.installed(exe),
+                Msg::Launched => {
+                    // the game runs on its own: the launcher's work is done
+                    self.busy = false;
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Msg::Found(p) => {
+                    if self.settings.image.is_empty() {
+                        self.settings.image = p.display().to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    /// The tabs: the game, the settings' pages, saves, the game's own.
+    fn titles(&self) -> Vec<&'static str> {
+        let mut v = vec!["Game"];
+        v.extend(self.pages.iter().map(|p| p.title));
+        v.push("Saves");
+        v.extend(self.l.tabs.iter().map(|t| t.title));
+        v
+    }
+
+    fn game_tab(&mut self, ui: &mut egui::Ui) {
+        let mut install = false;
+        let look = &*self.l.look;
+        look.section(ui, "Installation");
+        match self.game_dir() {
+            Some(dir) => look.note(ui, &format!("Installed in {}", dir.display())),
+            None => {
+                look.note(ui, "An image of the game's CD (.iso, .bin, .img, .mdf): installed at the first Play, never changed.");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.image)
+                            .desired_width(ui.available_width() - 120.0)
+                            .hint_text("No image chosen"),
+                    );
+                    if look.button(ui, "Browse").clicked()
+                        && let Some(p) = rfd::FileDialog::new()
+                            .add_filter("CD image", &["iso", "bin", "img", "mdf"])
+                            .pick_file()
+                    {
+                        self.settings.image = p.display().to_string();
+                    }
+                });
+                if look.button(ui, "Install").clicked() {
+                    install = true;
+                }
+            }
+        }
+        ui.add_space(6.0);
+        look.section(ui, "Game folder");
+        if look.button(ui, "Open folder").clicked() {
+            let dir = self.game_dir().unwrap_or_else(win32::setup::root);
+            if let Err(e) = open_folder(&dir) {
+                self.say(format!("Cannot open {}: {e}", dir.display()), true);
+            }
+        }
+        if install {
+            self.install(false);
+        }
+    }
+
+    fn page_tab(&mut self, ui: &mut egui::Ui, k: usize) {
+        let look = &*self.l.look;
+        let display = ui.ctx().input(|i| {
+            let ppp = i.pixels_per_point;
+            i.viewport().monitor_size.map_or((1920, 1080), |s| ((s.x * ppp) as u32, (s.y * ppp) as u32))
+        });
+        let page = &self.pages[k];
+        look.section(ui, page.title);
+        look.note(ui, "Saved at once; the game uses them at its next start. Point at a name for what it does.");
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for (i, row) in page.rows.iter().enumerate() {
+                let Some((choices, cur)) = row.saved_choices(display) else { continue };
+                ui.horizontal(|ui| {
+                    let (rect, label) = ui.allocate_exact_size(vec2(200.0, 26.0), Sense::hover());
+                    ui.painter().text(
+                        rect.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        row.name,
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        ui.visuals().text_color(),
+                    );
+                    if !row.note.is_empty() {
+                        label.on_hover_text(row.note);
+                    }
+                    let mut chosen = cur;
+                    let shown = choices.get(cur).cloned().unwrap_or_default();
+                    ComboBox::from_id_salt((k, i)).selected_text(shown).show_ui(ui, |ui| {
+                        for (n, text) in choices.iter().enumerate() {
+                            ui.selectable_value(&mut chosen, n, text);
+                        }
+                    });
+                    if chosen != cur {
+                        row.choose_saved(chosen, display);
+                    }
+                });
+            }
+        });
+    }
+
+    fn saves_tab(&mut self, ui: &mut egui::Ui) {
+        let look = &*self.l.look;
+        look.section(ui, "Backups");
+        look.note(ui, &format!("Saves and settings, kept in {} next to the launcher. Close the game first.", saves::BACKUP_DIR));
+        let Some(game) = self.game_dir() else {
+            look.note(ui, "The game is not installed yet.");
+            return;
+        };
+        if look.button(ui, "Back up now").clicked() {
+            let r = saves::backup(&game, &home().join(saves::BACKUP_DIR), &saves::save_files());
+            match r {
+                Ok(p) => self.say(format!("Backup made: {}", p.file_name().unwrap_or_default().to_string_lossy()), false),
+                Err(e) => self.say(format!("Backup failed: {e}"), true),
+            }
+            self.refresh_backups();
+            self.backup = 0;
+        }
+        let look = &*self.l.look;
+        ui.horizontal(|ui| {
+            let shown = self.backups.get(self.backup).cloned().unwrap_or_else(|| "No backups yet".into());
+            ComboBox::from_id_salt("backups").selected_text(shown).width(300.0).show_ui(ui, |ui| {
+                for (i, name) in self.backups.iter().enumerate() {
+                    ui.selectable_value(&mut self.backup, i, name);
+                }
+            });
+            ui.add_enabled_ui(!self.backups.is_empty(), |ui| {
+                if look.button(ui, "Restore").clicked() {
+                    self.ask_restore = true;
+                }
+            });
+        });
+    }
+
+    fn restore(&mut self) {
+        let (Some(game), Some(name)) = (self.game_dir(), self.backups.get(self.backup).cloned()) else { return };
+        let r = saves::restore(&home().join(saves::BACKUP_DIR), &name, &game, &saves::save_files());
+        match r {
+            // the settings shown were read before (the registry is read once)
+            Ok(n) => self.say(format!("Restored {n} files (the ones replaced were backed up first). Start the launcher again to see the settings restored."), false),
+            Err(e) => self.say(format!("Restore failed: {e}"), true),
+        }
+        self.refresh_backups();
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if !self.ask_restore {
+            return;
+        }
+        let look = &*self.l.look;
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("restore")).frame(look.dialog_frame(ctx)).show(ctx, |ui| {
+            ui.set_width(400.0);
+            look.dialog_title(ui, "Please confirm");
+            ui.add_space(8.0);
+            ui.label("Close the game first. Restore this backup? The files it replaces are backed up before.");
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if look.big_button(ui, "Yes", vec2(100.0, 32.0), true).clicked() {
+                    answer = Some(true);
+                }
+                if look.big_button(ui, "No", vec2(100.0, 32.0), false).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if modal.should_close() {
+            answer = Some(false);
+        }
+        if let Some(yes) = answer {
+            self.ask_restore = false;
+            if yes {
+                self.restore();
+            }
+        }
+    }
+}
+
+fn open_folder(dir: &Path) -> std::io::Result<()> {
+    let program = if cfg!(windows) {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    Command::new(program).arg(dir).spawn().map(drop)
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.messages();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.busy {
+                // installing: closing waits for it
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.say("Please wait until this is done.", false);
+            } else {
+                self.save_settings();
+            }
+        }
+        let full = ui.max_rect();
+        self.l.look.background(ui.painter(), full);
+        let inner = full.shrink2(vec2(20.0, 14.0));
+        let titles = self.titles();
+        self.tab = self.tab.min(titles.len() - 1);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.add_enabled_ui(!self.busy, |ui| {
+                self.l.look.header(ui, win32::game::id().title, self.l.version);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let n = titles.len() as f32;
+                    let w = ((ui.available_width() - 8.0 * (n - 1.0)) / n).min(140.0);
+                    for (i, t) in titles.iter().enumerate() {
+                        if self.l.look.tab(ui, t, vec2(w, 30.0), self.tab == i).clicked() {
+                            self.tab = i;
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+                let rect = egui::Rect::from_min_max(ui.cursor().min, egui::pos2(inner.right(), inner.bottom() - 54.0));
+                self.l.look.panel(ui.painter(), rect);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(20.0, 14.0))), |ui| {
+                    let pages = self.pages.len();
+                    match self.tab {
+                        0 => self.game_tab(ui),
+                        k if k <= pages => self.page_tab(ui, k - 1),
+                        k if k == pages + 1 => self.saves_tab(ui),
+                        k => {
+                            let look = &*self.l.look;
+                            if let Some(t) = self.l.tabs.get_mut(k - pages - 2)
+                                && let Some(text) = (t.ui)(ui, look)
+                            {
+                                self.status = Status { text, error: false };
+                            }
+                        }
+                    }
+                });
+            });
+            let bottom = egui::Rect::from_min_max(egui::pos2(inner.left(), inner.bottom() - 38.0), inner.max);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(bottom), |ui| {
+                ui.horizontal(|ui| {
+                    if self.busy {
+                        ui.spinner();
+                    }
+                    let mut text = RichText::new(&self.status.text);
+                    if self.status.error {
+                        text = text.color(self.l.look.error_colour());
+                    }
+                    ui.label(text);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(!self.busy, |ui| {
+                            if self.l.look.big_button(ui, "Play", vec2(140.0, 38.0), true).clicked() {
+                                self.install(true);
+                            }
+                        });
+                    });
+                });
+            });
+        });
+        self.dialogs(&ctx);
+    }
+}

@@ -148,6 +148,15 @@
   test switches for the motors (`FCOP_RUMBLE_TEST`, `_SWAP`) wait for command-line arguments
   (Next 0).
 
+- Launcher from future_rust_cop (2026-12-05, its egui launcher of 0.17.0), without its look:
+  `crates/launcher` with `Look` (each game draws its own; template `launcher/src/look.rs`),
+  install from a CD image, the settings pages of `Game::options` (`Row::run_only`), backups,
+  Play. Left in future_rust_cop: its look (`theme.rs`, Orbitron), its own settings (menu
+  music, PlayStation music, texture and sound tools: a game's extra tabs), the compile before
+  Play (`--prepare`: the kit's game shows compiling in its start window). Template: the game
+  crate is a library (`src/lib.rs`) for the launcher. new-game.ps1 copied the kit's
+  `[patch.crates-io]` a second time into a new project (fixed).
+
 ## Open code fixes (known from future_rust_cop, not yet in the kit)
 
 - `glide.rs`: check how batches are uploaded (glBufferSubData, no map per batch; the kit

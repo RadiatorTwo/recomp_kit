@@ -133,10 +133,31 @@ pub fn game_exe(root: &Path) -> Result<PathBuf, String> {
     Ok(game.join(named(&game, exe_name).unwrap()))
 }
 
+/// The CD image `install` would take: in `root` or next to our program.
+pub fn found_image(root: &Path) -> Option<PathBuf> {
+    find_image(root, 6).or_else(|| home().and_then(|h| find_image(&h, 0)))
+}
+
+/// The launcher's install: the game from the CD image `image` (anywhere; it stays where it is)
+/// into `root`'s layout, then set up as at a start. Returns the EXE's path.
+pub fn install_image(image: &Path, root: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    from_image(image, root)?;
+    game_exe(root)
+}
+
+/// The game is set up in `root` (its EXE in the game folder): that EXE.
+pub fn installed(root: &Path) -> Option<PathBuf> {
+    let game = root.join(folder());
+    let exe = game.join(named(&game, id().exe)?);
+    check(&exe).ok()?;
+    id().required.iter().all(|n| named(&game, n).is_some()).then_some(exe)
+}
+
 /// Take the game from a CD image (in `root` or next to our program) or from a copied CD's
 /// InstallShield cabinets (in `root`) into `root`'s layout. False when there is neither.
 fn install(root: &Path) -> Result<bool, String> {
-    if let Some(image) = find_image(root, 6).or_else(|| home().and_then(|h| find_image(&h, 0))) {
+    if let Some(image) = found_image(root) {
         from_image(&image, root)?;
         return Ok(true);
     }

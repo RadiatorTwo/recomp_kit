@@ -23,12 +23,14 @@ jobs:
         run: cargo test --release
       - name: Build
         run: cargo build --release
+      - name: Build the launcher
+        run: cargo build --release --manifest-path launcher/Cargo.toml
       - name: Package
         shell: pwsh
         run: |
           $name = "mygame-$env:VERSION-windows-x64"
           New-Item -ItemType Directory $name | Out-Null
-          Copy-Item target/release/mygame.exe, README.md, LICENSE $name
+          Copy-Item target/release/mygame.exe, launcher/target/release/mygame-launcher.exe, README.md, LICENSE $name
           Copy-Item -Recurse dist/game_files $name
           Compress-Archive -Path $name -DestinationPath "$name.zip"
       - uses: actions/upload-artifact@v4
@@ -48,11 +50,13 @@ jobs:
         run: cargo test --release
       - name: Build
         run: cargo build --release
+      - name: Build the launcher
+        run: cargo build --release --manifest-path launcher/Cargo.toml
       - name: Package
         run: |
           name="mygame-$VERSION-linux-x64"
           mkdir "$name"
-          cp target/release/mygame README.md LICENSE "$name"
+          cp target/release/mygame launcher/target/release/mygame-launcher README.md LICENSE "$name"
           cp -r dist/game_files "$name"
           tar czf "$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4

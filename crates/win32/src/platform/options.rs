@@ -22,10 +22,16 @@ pub struct Page {
 }
 
 /// One row: its name, a note shown while it is chosen, and what it changes.
+///
+/// The launcher shows the rows too, outside the game (`saved_choices`, `choose_saved`): a row's
+/// functions then only have the registry (no window, no guest memory, no pads). A row that
+/// needs the running game is `run_only`.
 pub struct Row {
     pub name: &'static str,
     pub note: &'static str,
     pub kind: Kind,
+    /// only in the game's own menu, not in the launcher
+    pub run_only: bool,
 }
 
 pub enum Kind {
@@ -58,6 +64,7 @@ impl Row {
             name,
             note,
             kind: Kind::Choice(Box::new(get), Box::new(set)),
+            run_only: false,
         }
     }
 
@@ -73,6 +80,7 @@ impl Row {
             name,
             note,
             kind: Kind::Bind(Box::new(text), Box::new(bind), Box::new(clear)),
+            run_only: false,
         }
     }
 
@@ -90,6 +98,37 @@ impl Row {
             move |k| set(k == 1),
         )
     }
+
+    /// Only in the game's own menu (it needs the running game).
+    pub fn run_only(mut self) -> Row {
+        self.run_only = true;
+        self
+    }
+
+    /// Outside the game (the launcher): the choices and the one saved, from the registry. None
+    /// for a binding (bound in the game, where keys and pads are read).
+    pub fn saved_choices(&self, display: (u32, u32)) -> Option<(Vec<String>, usize)> {
+        match &self.kind {
+            Kind::Choice(get, _) => Some(get()),
+            Kind::Fullscreen => Some((vec!["Off".into(), "On".into()], display::fullscreen() as usize)),
+            Kind::WindowSize => Some(size_choices(display)),
+            Kind::Bind(..) => None,
+        }
+    }
+
+    /// Outside the game: choice `k` saved (the game takes it at its start).
+    pub fn choose_saved(&self, k: usize, display: (u32, u32)) {
+        match &self.kind {
+            Kind::Choice(_, set) => set(k),
+            Kind::Fullscreen => display::remember_fullscreen(k == 1),
+            Kind::WindowSize => {
+                if let Some(&size) = window_sizes(display).get(k) {
+                    display::remember_chosen(size);
+                }
+            }
+            Kind::Bind(..) => {}
+        }
+    }
 }
 
 /// The framework's own rows, for a game's display page.
@@ -98,6 +137,7 @@ pub fn fullscreen() -> Row {
         name: "Fullscreen",
         note: "Borderless over the whole display (Alt+Enter too)",
         kind: Kind::Fullscreen,
+        run_only: false,
     }
 }
 
@@ -106,6 +146,7 @@ pub fn window_size() -> Row {
         name: "Resolution",
         note: "The window's size and what is drawn at; Auto: the window's",
         kind: Kind::WindowSize,
+        run_only: false,
     }
 }
 
@@ -229,6 +270,8 @@ pub fn player_pad(player: usize) -> Row {
             dinput::set_player_pad(player, device);
         },
     )
+    // the pads connected now, chosen for this run
+    .run_only()
 }
 
 /// Player p's pad vibrates (0 or 1; the game says when, `dinput::rumble`).
@@ -388,6 +431,32 @@ const SIZES: [(u32, u32); 11] = [
     (3840, 2160),
 ];
 
+/// The window sizes offered on a display of `display`'s size: None (Auto: the window's), those
+/// that fit, and the one chosen when it is none of them.
+pub fn window_sizes(display: (u32, u32)) -> Vec<Option<(u32, u32)>> {
+    let mut v = vec![None];
+    v.extend(
+        SIZES
+            .iter()
+            .filter(|&&(w, h)| w <= display.0 && h <= display.1)
+            .map(|&z| Some(z)),
+    );
+    let cur = display::chosen();
+    if !v.contains(&cur) {
+        v.push(cur);
+    }
+    v
+}
+
+/// The window sizes' texts and the one chosen.
+fn size_choices(display: (u32, u32)) -> (Vec<String>, usize) {
+    let v = window_sizes(display);
+    let cur = display::chosen();
+    let k = v.iter().position(|&z| z == cur).unwrap_or(0);
+    let text = |z: &Option<(u32, u32)>| z.map_or("Auto".into(), |(w, h)| format!("{w}x{h}"));
+    (v.iter().map(text).collect(), k)
+}
+
 /// What the window does for a change.
 pub enum Action {
     Fullscreen(bool),
@@ -438,18 +507,7 @@ impl Menu {
     }
 
     fn sizes(&self) -> Vec<Option<(u32, u32)>> {
-        let mut v = vec![None];
-        v.extend(
-            SIZES
-                .iter()
-                .filter(|&&(w, h)| w <= self.display.0 && h <= self.display.1)
-                .map(|&z| Some(z)),
-        );
-        let cur = display::chosen();
-        if !v.contains(&cur) {
-            v.push(cur);
-        }
-        v
+        window_sizes(self.display)
     }
 
     /// A row's choices and the one in effect.
@@ -457,14 +515,7 @@ impl Menu {
         match &r.kind {
             Kind::Choice(get, _) => get(),
             Kind::Fullscreen => (vec!["Off".into(), "On".into()], self.fullscreen as usize),
-            Kind::WindowSize => {
-                let v = self.sizes();
-                let cur = display::chosen();
-                let k = v.iter().position(|&z| z == cur).unwrap_or(0);
-                let text =
-                    |z: &Option<(u32, u32)>| z.map_or("Auto".into(), |(w, h)| format!("{w}x{h}"));
-                (v.iter().map(text).collect(), k)
-            }
+            Kind::WindowSize => size_choices(self.display),
             Kind::Bind(..) => (Vec::new(), 0),
         }
     }

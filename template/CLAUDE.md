@@ -38,8 +38,11 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   freely, with a test for the lifter (`crates/recomp/tests/`). recomp_kit's docs/GUIDE.md is
   the way through a new port, docs/LESSONS.md the known traps. A fix that other games need
   too: also into recomp_kit (ask the user).
-- `src/main.rs`: `Identity` (names, paths, registry key, CD) and `impl Game` (functions,
-  self-modifying code, hooks, extensions).
+- `src/lib.rs`: `Identity` (names, paths, registry key, CD) and `impl Game` (functions,
+  self-modifying code, hooks, extensions), `GAME`; `src/main.rs` runs it.
+- `launcher/`: the launcher (recomp_kit's `crates/launcher`, a workspace of its own:
+  `cargo build --release --manifest-path launcher/Cargo.toml`); `launcher/src/look.rs` its
+  look, in the style of the game's menus (GUIDE 8g).
 - `src/hooks.rs`: game functions replaced by Rust (`call_original` runs the game's own).
 - `data/symbols.txt`: what we know about the game's functions and data, by address.
 - Switches (prefix `MYGAME_`, still environment variables from recomp_kit, to be moved to

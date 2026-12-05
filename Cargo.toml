@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/recomp", "crates/win32", "crates/indeo", "crates/tools", "examples/fcop_plain"]
+members = ["crates/recomp", "crates/win32", "crates/indeo", "crates/tools", "crates/launcher", "examples/fcop_plain", "examples/fcop_plain/launcher"]
 # a patched copy of a published crate, used through [patch.crates-io] below
 exclude = ["crates/gilrs-core"]
 

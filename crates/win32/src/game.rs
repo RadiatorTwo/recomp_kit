@@ -177,7 +177,9 @@ pub trait Game: Sync {
         None
     }
 
-    /// The pages of the port's settings menu (`options`): none, no menu.
+    /// The pages of the port's settings menu (`options`): none, no menu. The launcher
+    /// (crates/launcher) shows them too, outside the game: rows that need the running game are
+    /// `Row::run_only`.
     fn options(&self) -> Vec<crate::platform::options::Page> {
         Vec::new()
     }
