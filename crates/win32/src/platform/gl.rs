@@ -769,6 +769,18 @@ impl Shared {
         release_surface(&self.context);
         out
     }
+
+    /// The picture last presented, drawn again into the back buffer and read back (a
+    /// screenshot of a picture that stays: the next present draws the whole window anew).
+    pub fn shoot(&mut self, l: &Look) -> Option<(Vec<u32>, u32, u32)> {
+        let _p = PAINT.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(not(windows))]
+        take_surface(&self.context, unsafe { &*self.surface });
+        let out = paint(&self.gl, self.vao, l, true);
+        #[cfg(not(windows))]
+        release_surface(&self.context);
+        out
+    }
 }
 
 /// Vsync: the picture changes only at the display's refresh (no tearing in fullscreen; in a

@@ -115,6 +115,10 @@ White. Most apply to any game of that time. Add new ones here.
 
 ## Speed
 
+- State a game sets before almost every primitive must be a vertex attribute, not a uniform
+  that ends the batch: Test Drive 4 calls grDepthBiasLevel before nearly every triangle
+  (~700 000 calls in 2 s), a third of the game thread as a uniform; as a vertex attribute
+  124 -> 272 fps (the alpha test the same, Nuclear Strike).
 - With these old games the GPU is never the limit: a few thousand triangles a picture take a
   modern GPU a fraction of a millisecond. A low frame rate is on the CPU side (translated game
   code, our per-call cost, draw calls and state changes, uploads, the turn, the driver's
@@ -384,6 +388,22 @@ White. Most apply to any game of that time. Add new ones here.
 
 ## Game logic and frame rate
 
+- A game with fixed logic steps and interpolated pictures can still move something per
+  picture by a step made for one per logic step. Test Drive 4's start fly-around pulls the
+  camera in by 55 a call (3800 to 1600 in 40 logic steps); called once a picture, at 60 fps
+  the distance went to almost nothing and the chase camera stayed above the car. Since the
+  frame rate varied between runs it came and went ("2 of 8 runs"): when a fault depends on
+  the run, suspect the number of pictures in a stretch of logic time. Scale such moves by the
+  logic time since the last picture (rust_drive_4 `camera.rs`).
+- grBufferSwap(1) waits for a retrace: a game that swaps so never drew more pictures than
+  its refresh (Test Drive 4: 60 Hz from grSstWinOpen). Pace it at that rate
+  (`frame_limit::pace` with that period, from `GlideExt::before_shown`) until its per-picture
+  steps are known.
+- A main loop that runs a pass of the game whenever no message waits keeps a core busy on
+  title screens and menus (Test Drive 4: ~47 000 passes a second); start a pass at most once
+  a millisecond. Polling waits on grSstVRetraceOn: hook the game's thunk and sleep where the
+  wait asks for the next retrace's start (by return address; the wait for its end must get
+  the honest state, or it never ends).
 - A game that swaps without waiting (grBufferSwap(0)) and measures its time step may still
   clamp the step from below (POD: at least 10.8 ms, ~93 fps): far above that rate the game ran
   several times too fast (race clock, cars). Look for such clamps where the clock is read and
@@ -444,6 +464,10 @@ White. Most apply to any game of that time. Add new ones here.
   captures). Count a hitch at 1.5 times the median and 4 ms over it (1.5 times alone counts
   noise at high rates).
 
+- `--shot` takes at most a picture each 500 ms: a picture held after a burst of presents
+  (title screens: a few clearing flips, then the image for seconds) was never shot, and the
+  start looked black. A held picture is now shot when the interval has passed (the window's
+  thread at its next pump, the present thread after waiting that long).
 - A flaw that screenshots do not show is in the timing: a single picture is right, a series
   is not. Measure what the drawing used, not what we set: after each picture's drawing (before
   putting values back) read the object's world matrix and the camera matrix the drawing made,
@@ -506,6 +530,13 @@ White. Most apply to any game of that time. Add new ones here.
 
 ## Drawing once
 
+- Glide's colour format is grSstWinOpen's cFormat (1 = ABGR): constant, clear, fog and chroma
+  key colours come in it (Test Drive 4's gauge needles were blue instead of dark red).
+- A texture without alpha drawn as a decal (skid marks: grey YIQ_422) is opaque on the card
+  too; `GlideExt::recolour` gives it alpha (it runs again when a later NCC table or palette
+  changes the texture's colours). Overlapping blended pieces darken twice where they meet:
+  `GlideExt::once` draws such a texture at most once on each pixel (a stencil cleared with
+  the buffer).
 - Many HUDs draw a panel whole once (after a mode change) and then only the parts that
   change, trusting the card's buffers to keep the rest. Every time the port makes its render
   target anew (aspect, window size, MSAA samples) that panel is gone: find the game's "draw

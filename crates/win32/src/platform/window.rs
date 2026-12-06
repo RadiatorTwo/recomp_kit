@@ -54,6 +54,8 @@ struct App {
     early: Option<(Vec<u32>, u32, u32)>,
     /// the overlay changed since the last screenshot
     overlay_changed: bool,
+    /// the picture shown came too soon after the last screenshot: shot when it stays
+    unshot: bool,
     cursor: PhysicalPosition<f64>,
     /// an Alt key is held (Alt+Enter toggles fullscreen)
     alt: bool,
@@ -137,6 +139,7 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> R {
                     input: VecDeque::new(),
                     early: None,
                     overlay_changed: false,
+                    unshot: false,
                     cursor: PhysicalPosition::new(0.0, 0.0),
                     alt: false,
                     shift: false,
@@ -182,6 +185,10 @@ pub fn pump(wait: Duration) {
             }
         }
         let _ = h.event_loop.pump_app_events(Some(wait), &mut h.app);
+        // a title screen held for seconds after a burst of pictures: shot now
+        if h.app.unshot && shot_due(false) {
+            h.app.draw();
+        }
         if let Some(gl) = &h.app.gl {
             keep_spare(gl);
         }
@@ -868,9 +875,28 @@ fn present_loop(parts: super::gl::SharedParts) {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
     let mut sh = parts.make_current();
+    // a picture shown without a screenshot (too soon after the last one): when it stays
+    // (a title screen held for seconds after a burst of presents), it is shot later
+    let mut unshot: Option<super::gl::Look> = None;
     loop {
         let job = {
             let mut p = PRESENTER.lock().unwrap();
+            if p.0.is_none() {
+                if let Some(look) = unshot.take() {
+                    p = PRESENT_CV.wait_timeout(p, SHOT_EVERY).unwrap().0;
+                    if p.0.is_none() {
+                        drop(p);
+                        if shot_due(false) {
+                            if let Some((px, pw, ph)) = sh.shoot(&look) {
+                                write_shot(&px, pw, ph);
+                            }
+                        } else {
+                            unshot = Some(look);
+                        }
+                        continue;
+                    }
+                }
+            }
             while p.0.is_none() {
                 p = PRESENT_CV.wait(p).unwrap();
             }
@@ -880,6 +906,7 @@ fn present_loop(parts: super::gl::SharedParts) {
         if let Some((px, pw, ph)) = sh.present(&job.look, job.fence, job.slot, job.shot) {
             write_shot(&px, pw, ph);
         }
+        unshot = (!job.shot && shot_path().is_some()).then_some(job.look);
         PRESENTER.lock().unwrap().1 = false;
         PRESENT_CV.notify_all();
     }
@@ -897,13 +924,16 @@ fn shot_path() -> Option<&'static String> {
 
 static LAST_SHOT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
+/// The least time between two screenshots.
+const SHOT_EVERY: Duration = Duration::from_millis(500);
+
 fn shot_due(force: bool) -> bool {
     shot_path().is_some()
         && (force
             || LAST_SHOT
                 .lock()
                 .unwrap()
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(500)))
+                .is_none_or(|t| t.elapsed() >= SHOT_EVERY))
 }
 
 fn write_shot(px: &[u32], w: u32, h: u32) {
@@ -1381,6 +1411,7 @@ impl App {
             gl.shown = shown;
         }
         let want_shot = shot_due(self.overlay_changed);
+        self.unshot = !want_shot && shot_path().is_some();
         let mark = self.mark_shot.take();
         if let Some((px, w, h)) = gl.draw(size.width, size.height, want_shot || mark.is_some()) {
             if want_shot {

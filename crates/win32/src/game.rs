@@ -286,8 +286,15 @@ pub trait GlideExt: Sync {
     fn aspect(&self, _window: Option<f32>) -> f32 {
         4.0 / 3.0
     }
-    /// A texture download (RGBA) with its hash (`hd::hash`), before it is stored.
+    /// A texture download (RGBA) with its hash (`hd::hash`), before it is stored; again when
+    /// a palette or NCC texture is converted with a new table.
     fn recolour(&self, _key: u64, _rgba: &mut [u8]) {}
+    /// Whether a texture (its hash) is drawn at most once on each pixel until the next
+    /// grBufferClear: blended pieces that overlap (Test Drive 4's skid marks) then do not
+    /// darken twice where they meet.
+    fn once(&self, _key: u64) -> bool {
+        false
+    }
     /// The gamma a frame is shown with, from the game's.
     fn gamma(&self, game: f32) -> f32 {
         game

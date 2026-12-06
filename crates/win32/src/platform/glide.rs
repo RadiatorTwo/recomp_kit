@@ -44,17 +44,19 @@ struct State {
     clamp: (bool, bool),
     clip: [i32; 4],
     /// grDepthBufferMode (0 off, 1 z, 2 w, 3 z / 4 w compared to the bias), grDepthBufferFunction
-    /// (GR_CMP_*), grDepthMask, grDepthBiasLevel
+    /// (GR_CMP_*), grDepthMask (grDepthBiasLevel is a vertex attribute)
     depth_mode: u32,
     depth_func: u32,
     depth_mask: bool,
-    depth_bias: i32,
     /// grFogMode, grFogColorValue (ARGB), grFogTable
     fog: u32,
     fog_color: u32,
     fog_table: [u8; 64],
     /// grColorMask: rgb, alpha
     color_mask: (bool, bool),
+    /// drawn at most once on each pixel until the next clear (the stencil keeps where it
+    /// was): a texture the game marks (`GlideExt::once`), blended pieces that overlap
+    once: bool,
 }
 
 /// What grGlideGetState saves: everything drawing depends on.
@@ -64,6 +66,7 @@ struct Saved {
     cc: [u32; 5],
     ac: [u32; 5],
     constant: u32,
+    depth_bias: i32,
     tex: Option<u32>,
     tex_alpha_zero: bool,
     alpha_test: (u32, u32),
@@ -168,6 +171,8 @@ struct Texture {
     pending: Option<(u32, u32)>,
     /// the palette's hash (`Glide::palette_stamp`) its texels were converted with (P_8, AP_88)
     pal_stamp: u64,
+    /// drawn at most once on each pixel (`State::once`)
+    once: bool,
 }
 
 /// Layers of the texture array at first: TMU memory holds 64 textures of 256x256 at 8 bits.
@@ -318,6 +323,9 @@ struct Glide {
     cc: [u32; 5],
     ac: [u32; 5],
     constant: u32,
+    /// grDepthBiasLevel: a vertex attribute too (Test Drive 4 sets it before almost every
+    /// triangle: as a uniform each ended the batch, a third of the game thread in a race)
+    depth_bias: i32,
     tex: Option<u32>,
     /// grTexCombine's alpha function is ZERO: the texture's alpha reads 0 (Recoil)
     tex_alpha_zero: bool,
@@ -329,7 +337,8 @@ struct Glide {
     uniforms: Uniforms,
     /// vertices waiting to be drawn with `state` (`VERTEX` words each): x y r g b a s t,
     /// constant r g b a (floats), the combine units and texture (see `add`), then the
-    /// rectangle of the primitive's texture coordinates s0 t0 s1 t1 (floats)
+    /// rectangle of the primitive's texture coordinates s0 t0 s1 t1, ooz oow and the depth
+    /// bias (floats)
     batch: Vec<u32>,
     batch_mode: u32,
     gamma: f32,
@@ -432,7 +441,7 @@ fn vertex_layout(gl: &glow::Context) {
             (2, 3, 24),
             (3, 4, 36),
             (5, 4, 68),
-            (6, 2, 84),
+            (6, 3, 84),
         ] {
             gl.enable_vertex_attrib_array(loc);
             gl.vertex_attrib_pointer_f32(loc, n, glow::FLOAT, false, 4 * VERTEX as i32, off);
@@ -459,10 +468,11 @@ layout(location = 2) in vec3 tc;
 layout(location = 3) in vec4 kc;
 layout(location = 4) in uvec4 mode;
 layout(location = 5) in vec4 box;
-layout(location = 6) in vec2 dz;
+layout(location = 6) in vec3 dz;
 out vec4 vcol;
 noperspective out vec3 stq;
 noperspective out vec2 depth;
+flat out float bias;
 flat out vec4 konst;
 flat out uvec4 vmode;
 flat out vec4 st_box;
@@ -473,7 +483,8 @@ void main() {
     vmode = mode;
     // s/w, t/w and 1/w go linearly over the screen: divided per pixel (perspective-correct)
     stq = tc;
-    depth = dz;
+    depth = dz.xy;
+    bias = dz.z;
     gl_Position = vec4(pos.x / space.x * 2.0 - 1.0, 1.0 - pos.y / space.y * 2.0, 0.0, 1.0);
 }
 "#;
@@ -489,7 +500,6 @@ uniform vec3 key;
 uniform int linear_filter;
 uniform int edge;      // how the chroma key's soft edge is applied (see `flush`)
 uniform int depth_mode;   // 0 off, 1 z-buffer (ooz), 2 w-buffer (1/oow)
-uniform float depth_bias; // grDepthBiasLevel
 uniform int fog_mode;     // grFogMode: 1 iterated alpha, 2 table, | 0x100 mult2, | 0x200 add2
 uniform vec3 fog_color;
 uniform float fog_table[64];  // grFogTable, 0..1
@@ -497,6 +507,7 @@ in vec4 vcol;
 noperspective in vec3 stq;
 noperspective in vec2 depth;  // ooz, oow
 vec2 st;
+flat in float bias;    // grDepthBiasLevel
 flat in vec4 konst;    // the constant colour
 flat in uvec4 vmode;   // combine units and texture, packed by `add`
 flat in vec4 st_box;   // the primitive's texture rectangle
@@ -634,8 +645,8 @@ void main() {
     st = stq.z != 0.0 ? stq.xy / stq.z : stq.xy;
     // the depth compared: z-buffer ooz / 65535 (larger nearer); w-buffer 1 / (w + 1) (larger
     // nearer, exact far away; the depth functions are turned around for it, see `flush`)
-    if (depth_mode == 1) gl_FragDepth = clamp((depth.x + depth_bias) / 65535.0, 0.0, 1.0);
-    else if (depth_mode == 2) gl_FragDepth = 1.0 / (1.0 / max(depth.y, 1e-30) + depth_bias + 1.0);
+    if (depth_mode == 1) gl_FragDepth = clamp((depth.x + bias) / 65535.0, 0.0, 1.0);
+    else if (depth_mode == 2) gl_FragDepth = 1.0 / (1.0 / max(depth.y, 1e-30) + bias + 1.0);
     else gl_FragDepth = 0.5;
     float cover = 1.0;
     vec4 t = use_tex != 0 ? sample_tex(cover) : vec4(1.0);
@@ -717,7 +728,7 @@ void main() {
 
 /// Words per batched vertex: x y, r g b a, sow tow oow, constant r g b a, the mode (4 words),
 /// the texture rectangle s0 t0 s1 t1, ooz oow.
-const VERTEX: usize = 23;
+const VERTEX: usize = 24;
 
 /// The shaders' uniforms, looked up once.
 struct Uniforms {
@@ -732,7 +743,6 @@ struct Uniforms {
     linear_filter: Option<glow::UniformLocation>,
     edge: Option<glow::UniformLocation>,
     depth_mode: Option<glow::UniformLocation>,
-    depth_bias: Option<glow::UniformLocation>,
     fog_mode: Option<glow::UniformLocation>,
     fog_color: Option<glow::UniformLocation>,
     fog_table: Option<glow::UniformLocation>,
@@ -755,7 +765,6 @@ impl Uniforms {
             linear_filter: u("linear_filter"),
             edge: u("edge"),
             depth_mode: u("depth_mode"),
-            depth_bias: u("depth_bias"),
             fog_mode: u("fog_mode"),
             fog_color: u("fog_color"),
             fog_table: u("fog_table"),
@@ -1168,7 +1177,7 @@ impl Glide {
             gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth_rb));
             gl.renderbuffer_storage(
                 glow::RENDERBUFFER,
-                glow::DEPTH_COMPONENT32F,
+                glow::DEPTH32F_STENCIL8,
                 target.0 as i32,
                 target.1 as i32,
             );
@@ -1211,6 +1220,7 @@ impl Glide {
                 cc: [1, 0, 0, 0, 0],
                 ac: [1, 0, 0, 0, 0],
                 constant: 0xffff_ffff,
+                depth_bias: 0,
                 tex: None,
                 tex_alpha_zero: false,
                 alpha_test: (7, 0),
@@ -1225,11 +1235,11 @@ impl Glide {
                     depth_mode: 0,
                     depth_func: 1,
                     depth_mask: true,
-                    depth_bias: 0,
                     fog: 0,
                     fog_color: 0,
                     fog_table: [0; 64],
                     color_mask: (true, true),
+                    once: false,
                 },
                 batch: Vec::new(),
                 batch_mode: glow::TRIANGLES,
@@ -1289,7 +1299,7 @@ impl Glide {
                 );
                 gl.framebuffer_renderbuffer(
                     glow::FRAMEBUFFER,
-                    glow::DEPTH_ATTACHMENT,
+                    glow::DEPTH_STENCIL_ATTACHMENT,
                     glow::RENDERBUFFER,
                     Some(depth),
                 );
@@ -1317,7 +1327,7 @@ impl Glide {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
             let rbs = [
                 (glow::RGBA8, glow::COLOR_ATTACHMENT0),
-                (glow::DEPTH_COMPONENT32F, glow::DEPTH_ATTACHMENT),
+                (glow::DEPTH32F_STENCIL8, glow::DEPTH_STENCIL_ATTACHMENT),
             ]
             .map(|(format, attachment)| {
                 let rb = gl.create_renderbuffer().expect("GL renderbuffer");
@@ -1370,7 +1380,7 @@ impl Glide {
                     );
                     gl.framebuffer_renderbuffer(
                         glow::FRAMEBUFFER,
-                        glow::DEPTH_ATTACHMENT,
+                        glow::DEPTH_STENCIL_ATTACHMENT,
                         glow::RENDERBUFFER,
                         Some(depth),
                     );
@@ -1526,7 +1536,7 @@ impl Glide {
             gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.depth_rb));
             gl.renderbuffer_storage(
                 glow::RENDERBUFFER,
-                glow::DEPTH_COMPONENT32F,
+                glow::DEPTH32F_STENCIL8,
                 w as i32,
                 h as i32,
             );
@@ -1583,7 +1593,7 @@ impl Glide {
             gl.renderbuffer_storage_multisample(
                 glow::RENDERBUFFER,
                 samples as i32,
-                glow::DEPTH_COMPONENT32F,
+                glow::DEPTH32F_STENCIL8,
                 w,
                 h,
             );
@@ -1837,7 +1847,6 @@ impl Glide {
                 _ => 0,
             };
             gl.uniform_1_i32(u.depth_mode.as_ref(), depth);
-            gl.uniform_1_f32(u.depth_bias.as_ref(), s.depth_bias as f32);
             if depth == 0 {
                 gl.disable(glow::DEPTH_TEST);
             } else {
@@ -1879,6 +1888,11 @@ impl Glide {
                 });
             }
             gl.depth_mask(depth != 0 && s.depth_mask);
+            if s.once {
+                gl.enable(glow::STENCIL_TEST);
+                gl.stencil_func(glow::NOTEQUAL, 1, 0xff);
+                gl.stencil_op(glow::KEEP, glow::KEEP, glow::REPLACE);
+            }
             gl.color_mask(
                 s.color_mask.0,
                 s.color_mask.0,
@@ -1904,6 +1918,7 @@ impl Glide {
             gl.disable(glow::SCISSOR_TEST);
             gl.disable(glow::BLEND);
             gl.disable(glow::DEPTH_TEST);
+            gl.disable(glow::STENCIL_TEST);
             gl.depth_mask(true);
             gl.color_mask(true, true, true, true);
         }
@@ -1935,6 +1950,8 @@ impl Glide {
         if self.hud.is_some() {
             self.place_hud(gl, verts);
         }
+        let once = self.tex.and_then(|a| self.textures.get(&a)).is_some_and(|t| t.once);
+        self.set(gl, |s| s.once = once);
         if mode != self.batch_mode {
             self.flush(gl);
             self.batch_mode = mode;
@@ -2007,6 +2024,7 @@ impl Glide {
         };
         self.batch
             .reserve(if quad.is_some() { 6 } else { verts.len() } * VERTEX);
+        let bias = (self.depth_bias as f32).to_bits();
         let mut put = |v: u32, (x, y): (f32, f32)| {
             // tmu 0's sow tow oow, interpolated linearly on the screen and divided per pixel
             let q = q(v);
@@ -2035,9 +2053,10 @@ impl Glide {
                 b[1],
                 b[2],
                 b[3],
-                // ooz, oow for the depth buffer
+                // ooz, oow and the bias for the depth buffer
                 m.rd32(v + 0x18),
                 m.rd32(v + 0x20),
+                bias,
             ];
             self.batch.extend_from_slice(&vertex);
         };
@@ -2473,6 +2492,7 @@ impl Glide {
                         staged_alpha: vec![0; (w * h * 2) as usize],
                         pending: None,
                         pal_stamp: 0,
+                        once: false,
                     },
                 );
                 layer
@@ -2499,6 +2519,9 @@ impl Glide {
             .collect();
         super::hd::dump(key, w, r1 - r0 + 1, &original);
         let t = self.textures.get_mut(&addr).unwrap();
+        if (r0, r1) == (0, h - 1) {
+            t.once = crate::game::game().glide().is_some_and(|x| x.once(key));
+        }
         t.pal_stamp = table_stamp;
         stage(t, r0, r1, &px);
         // the replacements read the original's layer: up at once
@@ -2537,7 +2560,11 @@ impl Glide {
         if !paletted(t.format) || t.pal_stamp == stamp || !t.known.iter().all(|&k| k) {
             return;
         }
-        let px = convert(t.format, &t.raw, (t.w * t.h) as usize, palette);
+        let mut px = convert(t.format, &t.raw, (t.w * t.h) as usize, palette);
+        // the game's recolouring again: a YIQ texture is often downloaded before its NCC table
+        if let Some(x) = crate::game::game().glide() {
+            x.recolour(super::hd::hash(t.format, t.w, t.h, &t.raw), &mut px);
+        }
         t.pal_stamp = stamp;
         let h = t.h;
         stage(t, 0, h - 1, &px);
@@ -2760,8 +2787,24 @@ fn sst_query_hardware(c: &mut Cpu) -> u32 {
     1
 }
 
+/// grSstWinOpen's colour format (GR_COLORFORMAT_*): how the game gives colour values.
+static COLOR_FORMAT: AtomicU32 = AtomicU32::new(0);
+
+/// A colour value of the game (grConstantColorValue, grBufferClear, grFogColorValue,
+/// grChromakeyValue) as ARGB, from the colour format grSstWinOpen took: 0 ARGB, 1 ABGR,
+/// 2 RGBA, 3 BGRA. Test Drive 4 opens ABGR: read as ARGB, red and blue were swapped.
+fn argb(v: u32) -> u32 {
+    match COLOR_FORMAT.load(Ordering::Relaxed) {
+        1 => v & 0xff00_ff00 | (v & 0xff) << 16 | (v >> 16 & 0xff),
+        2 => v.rotate_right(8),
+        3 => v.swap_bytes(),
+        _ => v,
+    }
+}
+
 fn sst_win_open(c: &mut Cpu) -> u32 {
     let res = arg(c, 1);
+    COLOR_FORMAT.store(arg(c, 3) & 3, Ordering::Relaxed);
     let (w, h) = match res {
         0 => (320, 200),
         1 => (320, 240),
@@ -2852,7 +2895,7 @@ fn sst_win_close(_: &mut Cpu) -> u32 {
 }
 
 fn buffer_clear(c: &mut Cpu) -> u32 {
-    let (color, depth) = (arg(c, 0), arg(c, 2) & 0xffff);
+    let (color, depth) = (argb(arg(c, 0)), arg(c, 2) & 0xffff);
     with(|g, gl| {
         g.flush(gl);
         let fbo = g.draw_fbo(gl);
@@ -2881,6 +2924,10 @@ fn buffer_clear(c: &mut Cpu) -> u32 {
                 gl.depth_mask(true);
                 bits |= glow::DEPTH_BUFFER_BIT;
             }
+            // the stencil of `State::once`: every pixel free again
+            gl.stencil_mask(0xff);
+            gl.clear_stencil(0);
+            bits |= glow::STENCIL_BUFFER_BIT;
             gl.clear(bits);
             gl.color_mask(true, true, true, true);
             // the masks where the colour was cleared (their draw buffers set: after a flush
@@ -2934,7 +2981,7 @@ fn depth_mask(c: &mut Cpu) -> u32 {
 
 fn depth_bias_level(c: &mut Cpu) -> u32 {
     let v = arg(c, 0) as i16 as i32;
-    with(|g, gl| g.set(gl, |s| s.depth_bias = v));
+    with(|g, _| g.depth_bias = v);
     0
 }
 
@@ -2948,7 +2995,7 @@ fn fog_mode(c: &mut Cpu) -> u32 {
 }
 
 fn fog_color_value(c: &mut Cpu) -> u32 {
-    let v = arg(c, 0);
+    let v = argb(arg(c, 0));
     with(|g, gl| g.set(gl, |s| s.fog_color = v));
     0
 }
@@ -2976,6 +3023,7 @@ fn glide_get_state(c: &mut Cpu) -> u32 {
             cc: g.cc,
             ac: g.ac,
             constant: g.constant,
+            depth_bias: g.depth_bias,
             tex: g.tex,
             tex_alpha_zero: g.tex_alpha_zero,
             alpha_test: g.alpha_test,
@@ -2998,6 +3046,7 @@ fn glide_set_state(c: &mut Cpu) -> u32 {
             g.cc,
             g.ac,
             g.constant,
+            g.depth_bias,
             g.tex,
             g.tex_alpha_zero,
             g.alpha_test,
@@ -3007,6 +3056,7 @@ fn glide_set_state(c: &mut Cpu) -> u32 {
             s.cc,
             s.ac,
             s.constant,
+            s.depth_bias,
             s.tex,
             s.tex_alpha_zero,
             s.alpha_test,
@@ -3452,7 +3502,7 @@ fn alpha_source(c: &mut Cpu) -> u32 {
 }
 
 fn constant_color(c: &mut Cpu) -> u32 {
-    let v = arg(c, 0);
+    let v = argb(arg(c, 0));
     with(|g, _| g.constant = v);
     0
 }
@@ -3492,7 +3542,7 @@ fn alpha_controls_itrgb_lighting(c: &mut Cpu) -> u32 {
 }
 
 fn chromakey_value(c: &mut Cpu) -> u32 {
-    let k = arg(c, 0);
+    let k = argb(arg(c, 0));
     with(|g, gl| g.set(gl, |s| s.key = k));
     0
 }
