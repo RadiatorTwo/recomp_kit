@@ -12,9 +12,9 @@
 //! scaled up.
 //!
 //! `fcop export` / `fcop import` (`crate::export`) cut the pages into pictures to make anew and
-//! put them back into replacements. A replacement the same as the original is left out. `<PREFIX>_DUMP_TEXTURES=1` writes every download
+//! put them back into replacements. A replacement the same as the original is left out. `--dump-textures` writes every download
 //! not seen before to `Textures/dump/<hash>.png` (alpha 0 where keyed out): also the parts the
-//! game changes while it runs. `<PREFIX>_HD=0` turns replacements off.
+//! game changes while it runs. `--hd=0` turns replacements off.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -231,13 +231,13 @@ pub fn resize(img: &Image, w: u32, h: u32) -> Image {
     Image { w, h, rgba }
 }
 
-/// `<PREFIX>_DUMP_TEXTURES=1`: originals are written.
+/// `--dump-textures`: originals are written.
 fn dumping() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| recomp::config::env("DUMP_TEXTURES").is_some_and(|v| v != "0"))
 }
 
-/// `<PREFIX>_DUMP_TEXTURES=1`: a download (RGBA, straight) written to `Textures/dump` once.
+/// `--dump-textures`: a download (RGBA, straight) written to `Textures/dump` once.
 pub fn dump(key: u64, w: u32, h: u32, rgba: &[u8]) {
     static DONE: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
     if !dumping() {

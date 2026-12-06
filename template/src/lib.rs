@@ -18,8 +18,6 @@ static VERSIONS: [Version; 1] = [Version {
 
 static ID: Identity = Identity {
     title: "GAMETITLE",
-    // TODO: the prefix of the debug switches (MYGAME_INPUT, MYGAME_SHOT, ...)
-    env_prefix: "MYGAME",
     exe: "GAME.EXE",
     versions: &VERSIONS,
     // where the original installer put the game (GetModuleFileName answers with it)

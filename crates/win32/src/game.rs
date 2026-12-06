@@ -17,8 +17,6 @@ use std::sync::OnceLock;
 pub struct Identity {
     /// shown in the window's and the splash's title: "Future Cop: L.A.P.D."
     pub title: &'static str,
-    /// prefix of the environment switches without "_": "FCOP" (<PREFIX>_INPUT, <PREFIX>_SHOT...)
-    pub env_prefix: &'static str,
     /// the EXE's file name: "FCopLAPD.exe"
     pub exe: &'static str,
     /// the known versions of the EXE (SHA-256, map); the first is the reference version
@@ -140,7 +138,7 @@ pub trait Game: Sync {
     }
 
     /// The first pad's buttons that are keys now (button number as in `dinput::CONTROLS`, key
-    /// name as in <PREFIX>_INPUT; the left stick counts as the D-pad): a game's menus that work
+    /// name as in --input; the left stick counts as the D-pad): a game's menus that work
     /// with the keyboard (POD: D-pad as arrows, A Enter, B Escape), empty while the pad plays.
     fn pad_keys(&self) -> &'static [(u32, &'static str)] {
         &[]
@@ -163,7 +161,7 @@ pub trait Game: Sync {
         matches!(msg, 0x100 | 0x101 | 0x104 | 0x105).then_some(wp)
     }
 
-    /// The key that switches the frame rate display on and off (a name as in `<PREFIX>_INPUT`:
+    /// The key that switches the frame rate display on and off (a name as in `--input`:
     /// "F12", "F10", "Pause"...; "" for none). The game does not see it: pick one it does not use.
     fn fps_key(&self) -> &'static str {
         "F12"
@@ -189,7 +187,7 @@ pub trait Game: Sync {
         "F10"
     }
 
-    /// Debug commands by name in `<PREFIX>_INPUT` ("30000:win") and on Shift+F<n>.
+    /// Debug commands by name in `--input` ("30000:win") and on Shift+F<n>.
     fn cheats(&self) -> &'static [Cheat] {
         &[]
     }
@@ -234,7 +232,7 @@ pub trait Game: Sync {
 /// A debug command: its name and what it does (in the frame wait, on the game's thread).
 pub struct Cheat {
     pub name: &'static str,
-    /// Shift+F<n> runs it with `<PREFIX>_CHEATS=1` (0: no key)
+    /// Shift+F<n> runs it with `--cheats` (0: no key)
     pub key: u8,
     pub run: fn(&mut Cpu),
 }
@@ -321,7 +319,5 @@ pub fn id() -> &'static Identity {
 
 /// Set the game (once, first thing).
 pub fn set(g: &'static dyn Game) {
-    if GAME.set(g).is_ok() {
-        recomp::config::set_env_prefix(g.identity().env_prefix);
-    }
+    let _ = GAME.set(g);
 }

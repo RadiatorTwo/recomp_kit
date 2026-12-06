@@ -13,8 +13,8 @@
 //! Windows offers them only as raw controllers, which gilrs did not recognise.
 //!
 //! gilrs lives on the main thread and is polled at every `window::pump`; the game's threads
-//! read the last state. `<PREFIX>_PAD_LOG=1` logs pads and the game's use of them. `pad@...`
-//! items in `<PREFIX>_INPUT` drive a scripted pad (pad 0, before the real ones).
+//! read the last state. `--pad-log` logs pads and the game's use of them. `pad@...`
+//! items in `--input` drive a scripted pad (pad 0, before the real ones).
 
 use super::setting::Setting;
 use super::{Import, alloc, arg, free, guest_call, log, mem, put_cstr};
@@ -112,7 +112,7 @@ struct Entry {
 static PADS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 /// Start's new state on the first pad, for the next pump (it becomes the Escape key).
 static START: Mutex<Option<bool>> = Mutex::new(None);
-/// The scripted pad, once <PREFIX>_INPUT has a `pad@` item.
+/// The scripted pad, once --input has a `pad@` item.
 static SCRIPTED: Mutex<Option<Pad>> = Mutex::new(None);
 
 /// Each player's pad: None chooses by itself (player n the n-th pad, or the one the other
@@ -733,7 +733,7 @@ fn pad(n: u32) -> Pad {
     p
 }
 
-/// The scripted pad's controls (<PREFIX>_INPUT `pad@A*500`, `pad@LX=-1*1000`): our buttons in
+/// The scripted pad's controls (--input `pad@A*500`, `pad@LX=-1*1000`): our buttons in
 /// order (the D-pad's too), then Start and both sticks' axes (y up, as gilrs has it).
 pub const CONTROLS: [&str; 20] = [
     "RT", "LT", "B", "A", "X", "Y", "LB", "RB", "Back", "R3", "L3", "Up", "Down", "Left", "Right",
@@ -1127,6 +1127,11 @@ fn joystick_pad(n: u32) -> Option<Pad> {
     PADS.lock().unwrap().get(n as usize).map(|e| e.pad)
 }
 
+/// joyGetNumDevs: the joysticks the driver supports (Windows: 16), not the ones connected.
+fn joy_get_num_devs(_: &mut Cpu) -> u32 {
+    16
+}
+
 /// joyGetDevCapsA(id, JOYCAPSA*, size)
 fn joy_get_dev_caps(c: &mut Cpu) -> u32 {
     let (id, p, size) = (arg(c, 0), arg(c, 1), arg(c, 2));
@@ -1211,6 +1216,7 @@ fn joy_get_pos_ex(c: &mut Cpu) -> u32 {
 
 /// winmm's joystick functions (`misc.rs` lists them with the rest of winmm).
 pub const JOY_IMPORTS: &[Import] = &[
+    ("joyGetNumDevs", 0, joy_get_num_devs),
     ("joyGetDevCapsA", 3, joy_get_dev_caps),
     ("joyGetPosEx", 2, joy_get_pos_ex),
 ];
@@ -1221,7 +1227,7 @@ pub const JOY_IMPORTS: &[Import] = &[
 // mouse motion from the window system's raw motion (`motion`): DirectInput's mouse is relative.
 // Both are read as a state (GetDeviceState: 256 key bytes; DIMOUSESTATE) or as buffered events
 // (GetDeviceData: DIDEVICEOBJECTDATA, after SetProperty(DIPROP_BUFFERSIZE)). Their devices have
-// their own vtable (`KM_DEVICE`); `<PREFIX>_PAD_LOG=1` logs them too.
+// their own vtable (`KM_DEVICE`); `--pad-log` logs them too.
 
 const DIPROP_BUFFERSIZE: u32 = 1;
 const DIDEVTYPE_MOUSE: u32 = 2;

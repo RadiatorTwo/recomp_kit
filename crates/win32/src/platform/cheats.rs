@@ -1,5 +1,5 @@
-//! Debug commands (`Game::cheats`): by name in `<PREFIX>_INPUT` ("30000:win") and, with
-//! `<PREFIX>_CHEATS=1`, on Shift+F<n> (the game does not see those keys). A command only asks;
+//! Debug commands (`Game::cheats`): by name in `--input` ("30000:win") and, with
+//! `--cheats`, on Shift+F<n> (the game does not see those keys). A command only asks;
 //! it runs at the game's next `run_pending` (the game calls it from a hook between two frames
 //! of its logic, e.g. its frame wait). Test-only commands belong behind a Cargo feature, never
 //! in a release.
@@ -20,7 +20,7 @@ pub fn find(name: &str) -> Option<usize> {
     all().iter().position(|c| c.name == name)
 }
 
-/// Shift+F<n> when `<PREFIX>_CHEATS` is set (the first call lists them).
+/// Shift+F<n> when `--cheats` is set (the first call lists them).
 pub fn by_key(f: u8) -> Option<usize> {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let on = *ON.get_or_init(|| {
@@ -44,7 +44,7 @@ pub fn request(k: usize) {
     PENDING.lock().unwrap().push(k);
 }
 
-/// The names, for an unknown one in `<PREFIX>_INPUT`.
+/// The names, for an unknown one in `--input`.
 pub fn names() -> String {
     all().iter().map(|c| c.name).collect::<Vec<_>>().join(", ")
 }

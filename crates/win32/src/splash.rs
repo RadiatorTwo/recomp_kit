@@ -3,9 +3,9 @@
 //! stderr too. Windows: a plain Win32 window on its own thread, so it keeps answering while we
 //! work. Linux: winit allows one event loop a process, and the game's window needs it, so the
 //! window is a second fcop process (`fcop --splash`) that reads the texts from its stdin.
-//! None with <PREFIX>_BATCH or <PREFIX>_BACKGROUND set (tests).
+//! None with --batch or --background set (tests).
 
-/// <PREFIX>_BACKGROUND=1 (test runs): no start window, the game's window on a monitor other
+/// --background (test runs): no start window, the game's window on a monitor other
 /// than the main one and without taking the focus, so the user can keep working.
 pub fn background() -> bool {
     recomp::config::env("BACKGROUND").is_some()
@@ -583,7 +583,7 @@ mod unix {
 #[cfg(unix)]
 pub use unix::child;
 
-/// Open the window (does nothing when it is open, or with <PREFIX>_BATCH).
+/// Open the window (does nothing when it is open, or with --batch).
 pub fn show() {
     #[cfg(windows)]
     win::show();

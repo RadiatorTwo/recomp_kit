@@ -81,7 +81,7 @@ fn start() -> u32 {
     let id = game::id();
     splash::show();
     splash::status("Looking for the game...");
-    let found = match std::env::args().nth(1) {
+    let found = match recomp::config::positional() {
         Some(p) => setup::check(Path::new(&p)).map(|_| PathBuf::from(p)),
         None => setup::game_exe(&setup::root()),
     };

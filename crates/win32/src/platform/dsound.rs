@@ -497,8 +497,19 @@ fn start_output() {
 // ---- DirectSound ------------------------------------------------------------------------------
 
 fn direct_sound_create(c: &mut Cpu) -> u32 {
+    create(arg(c, 1))
+}
+
+/// CLSID_DirectSound {47D4D946-62E8-11CF-93BC-444553540000}, as its bytes in memory: games
+/// that make DirectSound with CoCreateInstance (Test Drive 4), then call Initialize.
+pub const CLSID_DIRECTSOUND: [u8; 16] = [
+    0x46, 0xd9, 0xd4, 0x47, 0xe8, 0x62, 0xcf, 0x11, 0x93, 0xbc, 0x44, 0x45, 0x53, 0x54, 0, 0,
+];
+
+/// A DirectSound object at `out` (DirectSoundCreate, CoCreateInstance).
+pub fn create(out: u32) -> u32 {
     drop(mixer());
-    mem().wr32(arg(c, 1), com_new(DSOUND, 0));
+    mem().wr32(out, com_new(DSOUND, 0));
     OK
 }
 

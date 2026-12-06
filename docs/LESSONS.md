@@ -35,7 +35,7 @@ White. Most apply to any game of that time. Add new ones here.
   back and the shutdown hung now and then. It stops where a suspension would stop it, and in
   a wait it takes nothing (a semaphore taken there stayed with the dead thread); its mutexes
   are abandoned (WAIT_ABANDONED), its handle is signalled. Hangs that come only sometimes at
-  closing: `<PREFIX>_WATCH=1` shows each thread's last import and what it waits for.
+  closing: `--watch` shows each thread's last import and what it waits for.
 - `hold_turn` (a picture drawn between logic frames, its static data put back after it) must
   hold through host waits too: the picture's buffer swap paced in `without_turn`, which gave
   the turn away. Motorhead 1.0's sound timer then ran inside the picture, the put-back
@@ -120,10 +120,10 @@ White. Most apply to any game of that time. Add new ones here.
   code, our per-call cost, draw calls and state changes, uploads, the turn, the driver's
   SwapBuffers / glFlush / synchronisation). Never blame the GPU, never cut shaders or
   resolution first: measure and find the CPU cost.
-- Measure before guessing: `<PREFIX>_SAMPLE=1` samples the thread that swaps Glide's buffers
-  (recompiled function, or host module unwound to our own frame), `<PREFIX>_SAMPLE_RAW=<file>`
+- Measure before guessing: `--sample` samples the thread that swaps Glide's buffers
+  (recompiled function, or host module unwound to our own frame), `--sample-raw=<file>`
   all samples; symbolise our own addresses with a build with
-  `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` and llvm-symbolizer. `<PREFIX>_DUMP=<hex>`
+  `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` and llvm-symbolizer. `--dump=<hex>`
   disassembles one function's compiled code; with both set the sampler counts that
   function's samples by offset in its machine code (the dump's offsets). Hooked functions
   count by their lifted originals (`Dispatch::hooks`): left out, they counted for whatever
@@ -131,7 +131,7 @@ White. Most apply to any game of that time. Add new ones here.
 - The frame rate varies by ~10% from run to run (the same scene, the same build): a gain of a
   few percent does not show in fps. Time the code itself (a timer around the path, both
   variants in one build behind a switch, alternating runs). The player's key (`Game::fps_key`,
-  default F12; setting `ShowFps`) or `<PREFIX>_STATS=1` shows frames a second and frame times
+  default F12; setting `ShowFps`) or `--stats` shows frames a second and frame times
   in the window (no RivaTuner hooking our GL).
 - The Linux start window is its own process (`<exe> --splash`) without a game folder, but it
   draws with the game's GL code: anything there that reads a setting (the registry lies in the
@@ -174,7 +174,7 @@ White. Most apply to any game of that time. Add new ones here.
   draw only what changes): the present thread gets a GPU copy, two copies take turns, and
   fences both ways keep the GPU from reading a copy being made or overwriting one not yet
   drawn. Not a gain everywhere: Future Cop (~650 fps, one GPU copy a picture) was slower with
-  it (692 -> 638); measure per game, `<PREFIX>_PRESENT=0` turns it off.
+  it (692 -> 638); measure per game, `--present=0` turns it off.
 - NVIDIA's "Vulkan/OpenGL present method: prefer layered on DXGI swapchain" (driver setting)
   made a windowed OpenGL game slower, not faster: Future Cop 792 -> 517 fps, its thread waiting
   ~39% in SwapBuffers instead of ~14%. Leave it on Auto.
@@ -265,7 +265,7 @@ White. Most apply to any game of that time. Add new ones here.
   it is gone. DeleteFileA deletes only inside the game folder (host_path falls back to the
   parent, the CD's top folder, for reads), and nothing is written outside it. Test runs pass
   the EXE's path; a start without it runs the setup.
-- Scripted runs (`<PREFIX>_INPUT`) never catch the cursor: the window takes the focus and would
+- Scripted runs (`--input`) never catch the cursor: the window takes the focus and would
   lock the mouse of whoever sits at the computer while the script runs.
 - Glide textures: s and t go 0..256 over the longer side for every texture size (scale by
   size / 256); a tmu's oow counts only after grHints(GR_HINT_STWHINT, W_DIFF_TMU0): take the
@@ -675,7 +675,7 @@ From future_rust_cop's port (2026-11-24; the kit does not run there yet):
 - Savestates: give a new guest thread its TIB and stack in CreateThread / timeSetEvent, not when
   it first runs: that timing moved every heap block after them, and the check against the saved
   heap failed at random (`platform::thread_stack`, from future_rust_cop).
-- Replay a recording (`<PREFIX>_RECORD`) with exactly the settings it was made with: another
+- Replay a recording (`--record`) with exactly the settings it was made with: another
   window size or renderer switch makes the replay diverge and a savestate not match.
 - A logic rate that is not a whole number of ms (36 Hz: 27.78 ms) and game code that counts
   whole ticks from a ms clock: some frames get two ticks, the next none (Ignition's trains

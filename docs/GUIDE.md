@@ -31,7 +31,7 @@ Three rules follow from that:
 2. **Game code may be changed when it brings an advantage and the result is identical.** A
    hot function (projection, polygon setup) runs in Rust if it gives the same result: the
    same operations in the same order, the same rounding, the original's quirks too. Every such
-   replacement gets a check switch (`<PREFIX>_..._CHECK=1`: both run, differences are logged)
+   replacement gets a check switch (`--...-check`: both run, differences are logged)
    and is only taken over when nothing differs over millions of calls (section 8a).
 3. **Limits of the technology of the time may be lifted.** Whatever is only owed to the
    hardware of back then is made better, as long as the game stays the same game (its logic,
@@ -59,7 +59,8 @@ shell writes them differently (cmd, PowerShell, bash). So a port does not read a
 
 - **Temporary things** (a file path, a screenshot name, scripted input, a debug switch, a
   comparison check) are **command-line arguments** of the EXE, for example
-  `mygame.exe --shot shot.png --input "5000:click@320,240"`. They are gone with the next start.
+  `mygame.exe --shot=shot.png --input="5000:click@320,240"` (`--name=value`, or `--name` alone
+  for on; `recomp::config::env("SHOT")` reads `--shot`). They are gone with the next start.
 - **Permanent settings** that do not come from the game itself (renderer, window size, vsync,
   widescreen, effects, gamepad) belong in **the port's own settings menu** (section 8f), stored
   in the registry.
@@ -153,9 +154,9 @@ The game calls Windows functions (imports). At start the program lists the ones 
   functions, rust_metal Direct3D 9, rustschweine Direct3D 7 and CD audio, nuclear_rust_strike
   the Miles Sound System).
 - DLLs that only concern this game: `Game::import` in the game project.
-- Debugging: `<PREFIX>_TRACE_API=1` (every import call with its caller),
-  `<PREFIX>_TRACE_MSG=1` (window messages), `<PREFIX>_WATCH=1` (where the game hangs, every
-  2 s), `<PREFIX>_TRACE_REG=1` (registry).
+- Debugging: `--trace-api` (every import call with its caller),
+  `--trace-msg` (window messages), `--watch` (where the game hangs, every
+  2 s), `--trace-reg` (registry).
 
 **Done when** the game's window opens.
 
@@ -176,25 +177,25 @@ name the function).
 - 3D: Glide (`glide.rs`, OpenGL) is done. Direct3D 7 and 9 are in the sibling ports
   (rustschweine `d3d.rs`, rust_metal `d3d9/`). Bring them into the framework when a game
   needs them.
-- Screenshots: `<PREFIX>_SHOT=shot.png` (every 0.5 s. `{t}` in the name is replaced by the
-  milliseconds, so every picture is kept), `<PREFIX>_WINDOW=1280x960`.
+- Screenshots: `--shot=shot.png` (every 0.5 s. `{t}` in the name is replaced by the
+  milliseconds, so every picture is kept), `--window=1280x960`.
 
 **Done when** the main menu on the screenshot looks like the original.
 
 ## 7. Scripted input (repeatable tests)
 
-- `<PREFIX>_INPUT="5000:click@320,240 8000:Enter 9000:Up*2000"`: input at fixed times
+- `--input="5000:click@320,240 8000:Enter 9000:Up*2000"`: input at fixed times
   (ms after the game starts). Mouse positions are in 640x480 game pixels, `*n` holds for n ms,
   `text@Name` types, `pad@A*500` is the gamepad and `@file.txt` reads the list from a file.
-- `<PREFIX>_RECORD=file.txt`: record your own input and play it back later with
-  `INPUT=@file.txt`. F11 sets a mark with a screenshot. In a game with a fixed logic rate
+- `--record=file.txt`: record your own input and play it back later with
+  `--input=@file.txt`. F11 sets a mark with a screenshot. In a game with a fixed logic rate
   (8b) the recording counts in logic frames and saves the whole game at a race's or level's
   start (`file.txt.1.state`): the replay goes exactly as recorded
   (`win32::platform::input_clock`: `start` at the first logic frame, `logic_frame` at each).
   A script with times in ms never reaches the same place deep in a race: let the player
   record the way there.
-- `<PREFIX>_NO_VIDEO=1`: videos end at once.
-- `<PREFIX>_BACKGROUND=1`: no start window, the game's window on a monitor other than the
+- `--no-video`: videos end at once.
+- `--background`: no start window, the game's window on a monitor other than the
   main one and without taking the focus, so you keep working while tests run.
 
 **Done when** a script leads into the first level the same way every time.
@@ -232,9 +233,9 @@ shaders or resolution. Measure (point 1) and look on the CPU side.
 
 In this order:
 
-1. **Measure, don't guess.** `<PREFIX>_SAMPLE=1` (samples of the game thread every 2 s: game
-   function or host module), `<PREFIX>_PROF=1` (time in imports and waiting for the turn). To
-   resolve your own Rust code, use `<PREFIX>_SAMPLE_RAW=<file>` against a link map
+1. **Measure, don't guess.** `--sample` (samples of the game thread every 2 s: game
+   function or host module), `--prof` (time in imports and waiting for the turn). To
+   resolve your own Rust code, use `--sample-raw=<file>` against a link map
    (`cargo rustc --release --bin <game> -- -C link-arg=/MAP:<file>`, with its own target
    folder) or `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` and llvm-symbolizer. Measure
    every change as A/B. Runs of the same build vary by about 5 % (LESSONS, Threads:
@@ -248,23 +249,23 @@ In this order:
    pages they changed (`tween::Statics`, write watch).
    grLfbUnlock only draws the bands of rows the game wrote to (Recoil's HUD: the whole buffer
    cost about 0.6 ms per picture), the font file is looked up once per font (`Path::exists`
-   opens the file on Windows), and `<PREFIX>_SAMPLE=1` also logs the pictures per second. For
+   opens the file on Windows), and `--sample` also logs the pictures per second. For
    measuring, add a switch to the game that turns pacing off (Recoil: `RUSTCOIL_UNPACED=1`)
    and a replay that leads into the mission.
    If the profile by function is flat, measure by guest instruction:
-   `<PREFIX>_SAMPLE=insn` logs the hottest instructions (the lifter remembers the guest
-   address for every piece of machine code, `jit::guest_at`). `<PREFIX>_DUMP=<hex>` shows a
-   function's machine code with the guest addresses (`<PREFIX>_DUMP_CLIF=1` the IR as well).
+   `--sample=insn` logs the hottest instructions (the lifter remembers the guest
+   address for every piece of machine code, `jit::guest_at`). `--dump=<hex>` shows a
+   function's machine code with the guest addresses (`--dump-clif` the IR as well).
    With Recoil the time was then almost never in the game code itself but in what the lifter
    made of it. Small functions (up to 24 instructions, not hooked, left only by `ret`) are
    lifted into their callers at each direct call (`Lifter::inline_call`): no state stored and
    loaded around the call, ~100 host instructions saved each time (POD Gold's lighting called
-   a 6-instruction function 31 million times a second: 156 -> 238 fps; `<PREFIX>_NO_INLINE=1`
+   a 6-instruction function 31 million times a second: 156 -> 238 fps; `--no-inline`
    turns it off). Several `tween::Statics` each keep a buffer of their own (one shared buffer
    never matched their sizes, and every picture copied the whole range there and back).
    x87 runs now have a version of their own for the usual control words (53/64
-   bit, round to nearest, `<PREFIX>_NO_USUAL87=1` turns it off), and flags are only computed
-   where they are read (`<PREFIX>_FLAGS_ALL=1` turns that off). In a cached x87 run TOP is
+   bit, round to nearest, `--no-usual87` turns it off), and flags are only computed
+   where they are read (`--flags-all` turns that off). In a cached x87 run TOP is
    read once and every later slot is that plus a constant (no `(top + 1) & 7` chain per fld),
    the status word is a variable (in memory only across calls and exits), and the rounding's
    rare ways are cold blocks at the function's end (Recoil: ~10 %). rep movs / rep stos
@@ -281,7 +282,7 @@ In this order:
    for releases `CARGO_PROFILE_RELEASE_LTO=fat` and one codegen unit in CI): without it every
    `mem().rd32()` and `Us::at()` from the game's crate into the kit's crates is a real call
    (POD Gold: half the game thread was host code; thin +7 %, fat +9 %). Measure host code with
-   `<PREFIX>_SAMPLE_RAW` against a link map before guessing.
+   `--sample-raw` against a link map before guessing.
 4. **Hot game functions in Rust (rule 2, section 0).** If the profile shows a game function
    with a large share (Nuclear Strike: two projections about 11 %, three polygon renderers
    about 15 %), write it as a hook in Rust, **identical**: the same operations in the same
@@ -302,7 +303,7 @@ In this order:
    thread of its own (`window::present_later`, shared context). At the buffer swap the picture
    is copied on the GPU into one of two textures of its own, a fence is set and the picture is
    handed over. The present thread lets the GPU wait for the fence, draws into the window and
-   swaps. To switch it off for comparison: `<PREFIX>_PRESENT=0`.
+   swaps. To switch it off for comparison: `--present=0`.
 7. **Pacing with sleeping and spinning** (`tween::Pacer`, `sleep_until`). A sleep lasts up to
    1 ms longer than asked for, so the last 1.5 ms are spun (240 fps: gaps between pictures of
    4.0 to 4.4 ms instead of 3.7 to 4.7).
@@ -696,14 +697,14 @@ registry), temporary ones a command-line argument, cheats a Cargo feature for te
 ## When something hangs or crashes
 
 1. Crash: the message names the function and address → `rtools dis <exe> <address>`.
-   With `<PREFIX>_SAMPLE=1` the compiler keeps the guest places and the message also names
+   With `--sample` the compiler keeps the guest places and the message also names
    the guest instruction.
    "call to unknown address" with an address in the heap: the game jumps into code from its
    data files (Motorhead: fonts, sprites). Replace the game functions that jump there with
    hooks and interpret the loaded code (LESSONS, Discovery).
-2. Hangs: `<PREFIX>_WATCH=1` → the last import call, and per thread its last one and what it
+2. Hangs: `--watch` → the last import call, and per thread its last one and what it
    waits for (handles and their state). Often a thread waiting for another one
    (see docs/LESSONS.md, "Threads").
 3. Wrong result of a function: the difference test, or rebuild the function as a test snippet.
-4. Graphics glitches: `<PREFIX>_SHOT` with `{t}`, compare the pictures.
+4. Graphics glitches: `--shot` with `{t}`, compare the pictures.
 5. Look through docs/LESSONS.md. Many traps are already described there.

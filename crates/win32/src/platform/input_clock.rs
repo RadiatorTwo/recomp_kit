@@ -1,4 +1,4 @@
-//! The time `<PREFIX>_INPUT` and `<PREFIX>_RECORD` count in, so that a recording plays the same
+//! The time `--input` and `--record` count in, so that a recording plays the same
 //! again. A game whose logic runs at a fixed rate (`tween::LogicClock`) reports each logic frame
 //! (`logic_frame`): while it does, this time goes on by exactly a frame each, whatever the
 //! computer's speed, and the window's input reaches the game only at those frames' starts
@@ -72,7 +72,7 @@ fn now_ns(s: &State) -> u64 {
     }
 }
 
-/// The time in ms (as `<PREFIX>_INPUT` items count it).
+/// The time in ms (as `--input` items count it).
 pub fn ms() -> u64 {
     with(|s| now_ns(s) / 1_000_000)
 }

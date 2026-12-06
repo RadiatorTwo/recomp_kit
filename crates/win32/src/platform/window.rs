@@ -65,7 +65,7 @@ struct App {
     cursor_hidden: bool,
     /// a gamepad chooses in the menu (its frame shows the item; the cursor is hidden)
     pad_focus: bool,
-    /// where the next picture goes (a mark of <PREFIX>_RECORD, F11)
+    /// where the next picture goes (a mark of --record, F11)
     mark_shot: Option<String>,
     /// the port's settings menu while it is open (`options`)
     options: Option<super::options::Menu>,
@@ -302,7 +302,7 @@ fn pad_keys(input: &mut VecDeque<Input>) {
     *held = want;
 }
 
-/// <PREFIX>_INPUT="9000:click@484,303 12000:Enter 15000:Up*3000": input at fixed times (ms
+/// --input="9000:click@484,303 12000:Enter 15000:Up*3000": input at fixed times (ms
 /// after start) for tests. `click@x,y` / `rclick@x,y` / `mclick` / `x1click` / `x2click` (frame
 /// pixels, after a move there; held 100 ms or `*ms`), `move@x,y`, `wheel@n` (lines), a key held
 /// 100 ms or `*ms` (Enter, Escape, Space, Tab, Up, Down, Left, Right, Ctrl, Alt, Shift,
@@ -311,8 +311,8 @@ fn pad_keys(input: &mut VecDeque<Input>) {
 /// `poke@511fc0=1` (a dword written to guest memory, hex address and value), a cheat by name
 /// (`win`, see `cheats::CHEATS`), `text@Name` (typed characters, `_` a space), `char@0d` (one,
 /// hex), `pad@A*500` (a control of the scripted pad held, `dinput::CONTROLS`), `pad@LX=-1*1000`
-/// (its stick at a value, -1...1, y up). `<PREFIX>_INPUT=@file.txt` reads the items from a file (as
-/// `<PREFIX>_RECORD` writes them, `record.rs`); `#` starts a comment to the end of the line.
+/// (its stick at a value, -1...1, y up). `--input=@file.txt` reads the items from a file (as
+/// `--record` writes them, `record.rs`); `#` starts a comment to the end of the line.
 fn scripted(input: &mut VecDeque<Input>) {
     static SCRIPT: Mutex<Option<VecDeque<(u64, Input)>>> = Mutex::new(None);
     let mut s = SCRIPT.lock().unwrap();
@@ -373,8 +373,8 @@ pub fn script_sync(n: usize) -> Option<(u64, u32)> {
         .copied()
 }
 
-/// The scripted input's items (<PREFIX>_INPUT, or the file it names with `@`), comments removed.
-/// The file `<PREFIX>_INPUT=@file` names, if it names one.
+/// The scripted input's items (--input, or the file it names with `@`), comments removed.
+/// The file `--input=@file` names, if it names one.
 pub fn script_file() -> Option<String> {
     recomp::config::env("INPUT")?
         .strip_prefix('@')
@@ -594,7 +594,7 @@ fn key_by_name(n: &str) -> Option<KeyCode> {
         .or_else(|| OTHER.into_iter().find(|k| format!("{k:?}") == n))
 }
 
-/// Keys with a short name in <PREFIX>_INPUT besides letters, digits, Numpad<n> and F<n>.
+/// Keys with a short name in --input besides letters, digits, Numpad<n> and F<n>.
 const SHORT: [(&str, KeyCode); 13] = [
     ("Enter", KeyCode::Enter),
     ("Escape", KeyCode::Escape),
@@ -644,7 +644,7 @@ const OTHER: [KeyCode; 26] = {
     ]
 };
 
-/// The <PREFIX>_INPUT name of the key with this virtual-key and scan code (`record.rs`).
+/// The --input name of the key with this virtual-key and scan code (`record.rs`).
 pub fn key_name(vk: u8, scan: u8) -> Option<String> {
     let mut names: Vec<String> = SHORT.iter().map(|s| s.0.to_string()).collect();
     names.extend(
@@ -743,7 +743,7 @@ fn keep_spare(gl: &Gl) {
 static SIZE: Mutex<(u32, u32)> = Mutex::new((0, 0));
 
 /// Show a texture something rendered (first row at the bottom), w x h, with a gamma: a copy
-/// of it is handed to the present thread (`present_later`), unless `<PREFIX>_PRESENT=0` (then
+/// of it is handed to the present thread (`present_later`), unless `--present=0` (then
 /// the window's thread shows it; another thread's pictures always go to the present thread).
 pub fn show_texture(tex: glow::Texture, w: u32, h: u32, gamma: f32) {
     super::stats::picture();
@@ -805,7 +805,7 @@ pub fn show_texture(tex: glow::Texture, w: u32, h: u32, gamma: f32) {
 /// draws next).
 static OTHER_SHOWN: Mutex<Option<(glow::Texture, u32, u32, bool, f32)>> = Mutex::new(None);
 
-/// Whether pictures rendered by Glide are shown by the present thread (`<PREFIX>_PRESENT=0`:
+/// Whether pictures rendered by Glide are shown by the present thread (`--present=0`:
 /// by the game's thread, as before).
 fn present_thread() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -885,9 +885,9 @@ fn present_loop(parts: super::gl::SharedParts) {
     }
 }
 
-/// <PREFIX>_SHOT=file.png: the picture shown is written there (as the window shows it), at most
+/// --shot=file.png: the picture shown is written there (as the window shows it), at most
 /// every half second, and at every change of the overlay (for checks without looking). A
-/// `{t}` in the name is replaced by the time since start in ms (as in <PREFIX>_INPUT), so every
+/// `{t}` in the name is replaced by the time since start in ms (as in --input), so every
 /// picture is kept.
 fn shot_path() -> Option<&'static String> {
     static PATH: OnceLock<Option<String>> = OnceLock::new();
@@ -1393,9 +1393,9 @@ impl App {
         }
     }
 
-    /// Input from the window system for the game (recorded with <PREFIX>_RECORD).
+    /// Input from the window system for the game (recorded with --record).
     fn push(&mut self, i: Input) {
-        // a scripted run (<PREFIX>_INPUT) takes only its own items: the user's mouse over the
+        // a scripted run (--input) takes only its own items: the user's mouse over the
         // window must not move the game's cursor
         if !script_text().is_empty() && !matches!(i, Input::Close) {
             return;
@@ -1408,7 +1408,7 @@ impl App {
         let Some(title) = self.want.take() else {
             return;
         };
-        // <PREFIX>_WINDOW=1920x1080: the window's starting size in pixels (tests); else the
+        // --window=1920x1080: the window's starting size in pixels (tests); else the
         // resolution chosen in Preferences, else 1280x960
         let size = recomp::config::env("WINDOW")
             .ok_or(())
@@ -1418,7 +1418,7 @@ impl App {
                     .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
             })
             .or_else(super::display::chosen);
-        // <PREFIX>_BACKGROUND (tests): on a monitor other than the main one, not activated
+        // --background (tests): on a monitor other than the main one, not activated
         let background = crate::splash::background();
         let away = background.then(|| other_monitor(el)).flatten();
         let attrs = Window::default_attributes().with_title(title);
@@ -1467,7 +1467,7 @@ impl App {
     /// the focus (Windows and X11 confine it; Wayland and macOS only lock it in place).
     fn catch_cursor(&mut self) {
         let Some(win) = &self.window else { return };
-        // a scripted run (<PREFIX>_INPUT, tests) leaves the user's mouse free
+        // a scripted run (--input, tests) leaves the user's mouse free
         // the settings menu takes the mouse
         let hidden =
             self.focused && CURSOR_HIDDEN.load(Ordering::Relaxed) && self.options.is_none();
@@ -1617,7 +1617,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    // Shift+F<n>: a debug cheat with <PREFIX>_CHEATS (the game does not see the key)
+                    // Shift+F<n>: a debug cheat with --cheats (the game does not see the key)
                     let f = FN.iter().position(|&k| k == code).map(|i| i as u8 + 1);
                     if let Some(k) = f.filter(|_| self.shift).and_then(super::cheats::by_key) {
                         if down && !event.repeat {
@@ -1743,7 +1743,7 @@ fn vk_of(k: KeyCode) -> Option<(u8, u8)> {
     })
 }
 
-/// A monitor other than the main one (<PREFIX>_BACKGROUND), none with only one.
+/// A monitor other than the main one (--background), none with only one.
 fn other_monitor(el: &ActiveEventLoop) -> Option<winit::monitor::MonitorHandle> {
     let main = el.primary_monitor();
     el.available_monitors().find(|m| Some(m) != main.as_ref())

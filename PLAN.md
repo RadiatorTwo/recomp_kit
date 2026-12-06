@@ -42,7 +42,7 @@
   checked identical), 11 modern effects. Not yet run on a game (fcop_plain).
 - Present thread (2026-11-13): Glide pictures copied on the GPU into one of two textures at
   grBufferSwap and shown by a thread of ours with a shared context (`window::present_later`,
-  `gl::Shared`, fences both ways; `<PREFIX>_PRESENT=0` off). The window's own drawing waits
+  `gl::Shared`, fences both ways; `--present=0` off). The window's own drawing waits
   for it (`present_wait`, `PAINT`). Not yet run on a game.
 - From nuclear_rust_strike (2026-11-13): Glide from any thread (global state, a shared
   context per thread made ahead by the window's thread, vertex arrays and framebuffers per
@@ -55,7 +55,7 @@
   together when the texture is next drawn with (`Texture::staged`, `pending`, `commit`; no
   flush per download). With HD replacements on, uploaded at once (they read the original's
   layer). Not yet run on a game.
-- From future_rust_cop (2026-11-13): `<PREFIX>_STATS` (frames a second and a frame time graph
+- From future_rust_cop (2026-11-13): `--stats` (frames a second and a frame time graph
   in the window, `stats.rs`); the sampler counts hooked functions by their lifted originals;
   LESSONS: fps varies ~10% between runs (time the code), the present thread is not a gain in
   every game, a game's display list walker in Rust. Checked with fcop_plain.
@@ -145,8 +145,7 @@
   report USB and Bluetooth), `options::vibration`; button pictures in binding rows
   (`options::pad_names`, `Game::pad_glyphs`, `options::button_pictures`). Left in
   future_rust_cop: where its game vibrates (`rumble.rs`), its profiles and bindings; its
-  test switches for the motors (`FCOP_RUMBLE_TEST`, `_SWAP`) wait for command-line arguments
-  (Next 0).
+  test switches for the motors (`FCOP_RUMBLE_TEST`, `_SWAP`) are still environment variables there.
 
 - Launcher from future_rust_cop (2026-12-05, its egui launcher of 0.17.0), without its look:
   `crates/launcher` with `Look` (each game draws its own; template `launcher/src/look.rs`),
@@ -164,6 +163,16 @@
   in ~5 s to 26 MB); `cdaudio` plays only these, no longer the .bin files, so the image may
   be anywhere or gone. At the launcher's install (`setup::install_image`, now also from a
   .cue: its data track) and at every start while missing (`setup::music`).
+- From rust_drive_4 (Test Drive 4, 2026-12-06): switches are command-line options of the EXE
+  (`config::env("TRACE_API")` reads `--trace-api`, `--name=value` or `--name` alone for 1;
+  `config::positional()` the EXE's path); no environment variable is read, the prefix
+  (`Identity::env_prefix`) is gone. rtools vermap: `--show`. VirtualQuery on the calling
+  thread's stack gives the stack's low end as allocation base (Watcom's stack check:
+  "Stack Overflow!"). DirectDraw: a surface made without a pixel format takes the display
+  mode's bits. CoCreateInstance(CLSID_DirectSound). Glide: NCC tables (grTexDownloadTable
+  types 0/1, grTexNCCTable) for YIQ_422 / AYIQ_8422 textures, grSstVRetraceOn on a 60 Hz
+  clock, grErrorSetCallback. winmm: mmio (read and write, `mmio.rs`), acmMetrics,
+  joyGetNumDevs. kernel32: DosDateTimeToFileTime, FileTimeToDosDateTime, WriteProfileStringA.
 
 ## Open code fixes (known from future_rust_cop, not yet in the kit)
 
@@ -174,10 +183,9 @@
 
 ## Next
 
-0. Move every `<PREFIX>_...` switch (`config::env`, `env_on`) to command-line arguments of
-   the EXE (`--shot`, `--input`, `--watch`, ...), and the permanent ones (window size,
-   renderer, present thread) into the settings menu. No environment variables are read
-   afterwards. Then update GUIDE, LESSONS, template and the checks in CLAUDE.md.
+0. Move the permanent switches (window size, renderer, present thread, filter, MSAA) into the
+   settings menu; they are command-line arguments now (from rust_drive_4, 2026-12-06), not
+   environment variables any more.
 
 Grow the kit for future games, one piece at a time, with tests:
 

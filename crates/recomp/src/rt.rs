@@ -306,7 +306,7 @@ pub extern "C" fn rt_lookup(cpu: *mut Cpu, addr: u32) -> *const u8 {
 /// at loop heads and calls `rt_yield`, so a thread spinning on a flag lets the others run.
 pub static POLL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// `<PREFIX>_COUNT=<file>`: every function entry counts its calls (`counter`); the platform
+/// `--count=<file>`: every function entry counts its calls (`counter`); the platform
 /// layer writes them to the file every second.
 static COUNTS: std::sync::Mutex<
     std::collections::BTreeMap<u32, &'static std::sync::atomic::AtomicU32>,
@@ -331,7 +331,7 @@ pub fn counts() -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// Where `<PREFIX>_COUNT` writes the counts (None: functions do not count).
+/// Where `--count` writes the counts (None: functions do not count).
 pub fn count_file() -> Option<&'static str> {
     static F: OnceLock<Option<String>> = OnceLock::new();
     F.get_or_init(|| crate::config::env("COUNT").filter(|v| !v.is_empty()))

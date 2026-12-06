@@ -89,7 +89,7 @@ fn trace() -> bool {
     *T.get_or_init(|| recomp::config::env("VIDEO_LOG").is_some())
 }
 
-/// `<PREFIX>_NO_VIDEO=1`: videos end at once, as if played to their end (for debugging).
+/// `--no-video`: videos end at once, as if played to their end (for debugging).
 fn no_video() -> bool {
     static N: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
@@ -130,6 +130,9 @@ fn co_create_instance(c: &mut Cpu) -> u32 {
     mem().wr32(out, 0);
     if clsid == super::dplay::CLSID_DIRECTPLAY {
         return super::dplay::create(iid, out);
+    }
+    if clsid == super::dsound::CLSID_DIRECTSOUND {
+        return super::dsound::create(out);
     }
     if clsid != CLSID_FILTER_GRAPH {
         log!("warn: CoCreateInstance: class {:02x?} not available", clsid);

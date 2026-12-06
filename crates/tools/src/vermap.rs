@@ -131,7 +131,7 @@ pub fn run(a: &[String]) {
     let (mut i, mut j) = (0, 0);
     let mut skipped = Vec::new();
     let mut subst = Vec::new();
-    let show = std::env::var("SHOW").is_ok();
+    let show = a.iter().any(|s| s == "--show");
     while i < u.len() && j < g.len() {
         if u[i].key == g[j].key {
             pairs.push((i, j));

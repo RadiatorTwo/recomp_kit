@@ -41,10 +41,9 @@ EXE's function list belongs in the game's repository, not here).
   until deleted by hand and every shell writes them differently. Temporary things (file
   paths, screenshots, scripted input, debug and comparison switches) are command-line
   arguments of the EXE. Permanent settings that do not come from the game belong in the
-  port's own menu (registry). Cheat keys: Cargo feature `cheats`, never in a release. Never add
-  a new `env()` switch. The existing `<PREFIX>_...` switches are still environment variables
-  until they are moved (PLAN, Next): use them only until then and never tell the user to set
-  one. GUIDE section 0.
+  port's own menu (registry). Cheat keys: Cargo feature `cheats`, never in a release. Never add an
+  environment variable: `config::env("NAME")` reads the command-line option `--name`. GUIDE
+  section 0.
 - **Do not be lazy. Finish what was reported.** Done means every part of the report is fixed
   and checked (screenshot or test), not the first cause found. Example: "the vehicle is
   blurry and flickers in motion" is not done when the wheels are fixed and the body is
@@ -81,15 +80,15 @@ EXE's function list belongs in the game's repository, not here).
     `rt_mxcsr_rz`); `tests/x87_bench.rs` times it (ignored).
   - `smc.rs` self-modifying code; what a game has beyond `mov [code], x` comes as `SmcSpec`.
   - `jit.rs` compiles everything (cache file `RCMPJIT1`), hooks as `(address, fn)`;
-    `<PREFIX>_DUMP=<hex>` disassembles one function's code. `rt_lookup` reads a dense table.
+    `--dump=<hex>` disassembles one function's code. `rt_lookup` reads a dense table.
   - `rt.rs` `Cpu`, guest memory (reserved at `FIXED_BASE` if free: the lifter then takes the
     base as a constant, `lift::FIXED_BASE`, in the cache key; `MEM_WRITE_WATCH`,
     `Memory::written`), helpers, call counters (`counter`, `counts`); `rt_hook` gets the
     hook's index from its stub.
   - `ver.rs` versions of an EXE: `Us(0x...)` is an address of the game's reference version,
     `.at()` its place in the version that runs (`select` after `of_exe(versions, data)`).
-  - `config.rs` the switches' prefix (`env("COUNT")` = `FCOP_COUNT` for Future Cop), the CPUID
-    MMX bit (default off).
+  - `config.rs` the switches (`env("COUNT")` reads the command-line option `--count=...`,
+    `positional()` the EXE's path), the CPUID MMX bit (default off).
 - `crates/win32`: the Windows layer (from future_rust_cop's `platform/`, without its
   game modules): `game.rs` (`Identity`, the `Game` trait and its extension traits
   `DialogExt`, `GlideExt`; `game()` / `id()` give the running game), `run.rs` (the program's
@@ -105,7 +104,7 @@ EXE's function list belongs in the game's repository, not here).
   draw; the alpha test as vertex data), display,
   dialog, gl (`set_vsync`: swap interval 1, the pace stays the game's; `share`/`Shared`
   and `stage`: Glide pictures are shown by a present thread, `window::present_later`,
-  `<PREFIX>_PRESENT=0` off), sample (sampling profiler, `<PREFIX>_SAMPLE`), stats (frames a second and a frame time graph in the window, `<PREFIX>_STATS`), menupad (gamepad in menus; the game gives its items with `Game::menu`), record,
+  `--present=0` off), sample (sampling profiler, `--sample`), stats (frames a second and a frame time graph in the window, `--stats`), menupad (gamepad in menus; the game gives its items with `Game::menu`), record,
   savestate (the game calls `level_start` / `frame`), cheats (`Game::cheats`, run by the game's
   hook with `run_pending`), setting (registry + switch), hd (replacement textures), tween
   (pictures between logic frames: `LogicClock`, `Pacer` (sleep and spin), `Hist`,
@@ -123,7 +122,7 @@ EXE's function list belongs in the game's repository, not here).
 - `crates/tools`: `rtools` (imports, missing, dis, at, smc, dialogs, iso, movie, vermap).
 - `examples/fcop_plain`: Future Cop with only its `Identity`, patch table and function list
   (lib.rs; `launcher/` its launcher in the plain look)
-  (read at run time from `FCOP_FUNCTIONS`, default ../future_rust_cop/data/functions.json): the
+  (read at run time from `--functions`, default ../future_rust_cop/data/functions.json): the
   check that the framework runs a real game. Run with the EXE's path as argument (a copy of the
   game files: setup and the registry write into the EXE's folder).
 - `template/` + `tools/new-game.ps1`: a new game project. The script **copies** crates/recomp,
@@ -135,5 +134,5 @@ EXE's function list belongs in the game's repository, not here).
 - `cargo test --release --workspace` (snippet tests of the lifter, x87, SMC, discovery, images).
 - `rtools missing <FCopLAPD.exe> --functions ../future_rust_cop/data/functions.json`: 2176
   functions, 0 unsupported (without `--functions`: 1737 found).
-- fcop_plain with `FCOP_NO_VIDEO=1 FCOP_SHOT=... FCOP_INPUT="8000:click@484,303"`: main menu,
+- fcop_plain with `--no-video --shot=... --input="8000:click@484,303"`: main menu,
   then the first mission.

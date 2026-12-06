@@ -337,10 +337,12 @@ fn dd_create_surface(c: &mut Cpu) -> u32 {
         } else {
             0
         };
+        // without a pixel format: the display mode's (Test Drive 4's 8-bit menus draw into
+        // an offscreen surface made so)
         let bpp = if flags & DDSD_PIXELFORMAT != 0 {
             m.rd32(desc + 0x48 + 0xc)
         } else {
-            16
+            d.mode.map_or(16, |(_, _, bpp)| bpp)
         };
         if w == 0 || h == 0 {
             log!("warn: CreateSurface without a size (flags {flags:#x}, caps {caps:#x})");

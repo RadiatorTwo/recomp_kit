@@ -11,7 +11,7 @@
 //! rtools iso      <image> [--extract <dir>] the files of a CD image (.iso, .bin), or copy them out
 //! rtools iscab    <data1.hdr|data1.cab> [--extract <dir>]   an InstallShield 5/6 cabinet's files
 //! rtools movie    <file.mpg> [out dir]      decode an MPEG-1 movie (frames.rgb, audio.raw)
-//! rtools vermap   <reference exe> <other exe> <functions.json>   address map between versions
+//! rtools vermap   <reference exe> <other exe> <functions.json> [--show]   address map between versions (--show: the alignment)
 //!
 //! options: --functions <functions.json>     function list (a Ghidra export; default: found)
 //!          --symbols <symbols.txt>          names for addresses

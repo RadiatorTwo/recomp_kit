@@ -27,7 +27,7 @@
 //!
 //! Our buttons (`dinput`'s numbers): cross A, circle B, square X, triangle Y, L1/R1, create and
 //! the touchpad click Back (map), L3, R3, the D-pad; L2/R2 as the triggers; options is Start.
-//! `<PREFIX>_PAD_LOG=1` logs pads found and lost.
+//! `--pad-log` logs pads found and lost.
 
 use super::log;
 use std::ffi::CString;

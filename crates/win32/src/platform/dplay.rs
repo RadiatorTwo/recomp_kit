@@ -13,8 +13,8 @@
 //! Transport: sessions are found by UDP (a broadcast on the local network, to this computer,
 //! or to the address typed into the Join dialog); everything else goes over one TCP connection
 //! per player that joins, to the host, which passes messages on to the others. Port 47624 (the
-//! one DirectPlay used) for both; `host:port` in the Join dialog and `<PREFIX>_NET_PORT` choose
-//! another, `<PREFIX>_NET_BIND` the address the host listens on. `<PREFIX>_NET_LOG=1` logs.
+//! one DirectPlay used) for both; `host:port` in the Join dialog and `--net-port` choose
+//! another, `--net-bind` the address the host listens on. `--net-log` logs.
 
 use super::{Import, alloc, arg, cstr, free, guest_call, kernel32, log, mem};
 use recomp::rt::Cpu;

@@ -304,21 +304,8 @@ fn compare_file_time(c: &mut Cpu) -> u32 {
     ft(arg(c, 0)).cmp(&ft(arg(c, 1))) as i32 as u32
 }
 
-/// SystemTimeToFileTime(SYSTEMTIME*, FILETIME*)
-fn system_time_to_file_time(c: &mut Cpu) -> u32 {
-    let m = mem();
-    let (st, ft) = (arg(c, 0), arg(c, 1));
-    let (y, mo, d) = (
-        m.rd16(st) as i64,
-        m.rd16(st + 2) as i64,
-        m.rd16(st + 6) as i64,
-    );
-    let (h, mi, s, ms) = (
-        m.rd16(st + 8) as i64,
-        m.rd16(st + 10) as i64,
-        m.rd16(st + 12) as i64,
-        m.rd16(st + 14) as i64,
-    );
+/// A date and time as a FILETIME (100 ns steps since 1601-01-01).
+fn file_time_of(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64, ms: i64) -> u64 {
     // days since 1970-01-01 (Howard Hinnant's algorithm), then since 1601
     let y2 = if mo <= 2 { y - 1 } else { y };
     let era = y2.div_euclid(400);
@@ -326,9 +313,53 @@ fn system_time_to_file_time(c: &mut Cpu) -> u32 {
     let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468 + 134_774;
-    let t = ((((days * 24 + h) * 60 + mi) * 60 + s) * 1000 + ms) as u64 * 10_000;
+    ((((days * 24 + h) * 60 + mi) * 60 + s) * 1000 + ms) as u64 * 10_000
+}
+
+/// SystemTimeToFileTime(SYSTEMTIME*, FILETIME*)
+fn system_time_to_file_time(c: &mut Cpu) -> u32 {
+    let m = mem();
+    let (st, ft) = (arg(c, 0), arg(c, 1));
+    let f = |k: u32| m.rd16(st + 2 * k) as i64;
+    let t = file_time_of(f(0), f(1), f(3), f(4), f(5), f(6), f(7));
     m.wr32(ft, t as u32);
     m.wr32(ft + 4, (t >> 32) as u32);
+    1
+}
+
+/// DosDateTimeToFileTime(date, time, FILETIME*): the date's bits are year - 1980, month,
+/// day; the time's hour, minute, second / 2.
+fn dos_date_time_to_file_time(c: &mut Cpu) -> u32 {
+    let (d, t, ft) = (arg(c, 0) as i64, arg(c, 1) as i64, arg(c, 2));
+    let v = file_time_of(
+        1980 + (d >> 9 & 0x7f),
+        d >> 5 & 15,
+        d & 31,
+        t >> 11 & 31,
+        t >> 5 & 63,
+        (t & 31) * 2,
+        0,
+    );
+    mem().wr32(ft, v as u32);
+    mem().wr32(ft + 4, (v >> 32) as u32);
+    1
+}
+
+/// FileTimeToDosDateTime(FILETIME*, &date, &time): fails before 1980 and after 2107.
+fn file_time_to_dos_date_time(c: &mut Cpu) -> u32 {
+    let m = mem();
+    let (ft, date, time) = (arg(c, 0), arg(c, 1), arg(c, 2));
+    let [y, mo, _, d, h, mi, s, _] = system_time(m.rd32(ft) as u64 | (m.rd32(ft + 4) as u64) << 32);
+    if !(1980..=2107).contains(&y) {
+        return 0;
+    }
+    m.wr16(date, (y - 1980) << 9 | mo << 5 | d);
+    m.wr16(time, h << 11 | mi << 5 | s / 2);
+    1
+}
+
+/// WriteProfileStringA(section, key, value): win.ini is not written.
+fn write_profile_string(_: &mut Cpu) -> u32 {
     1
 }
 
@@ -1344,7 +1375,7 @@ fn abandoned(g: &Objects, h: u32) -> bool {
     )
 }
 
-/// <PREFIX>_WATCH: what a waiting thread waits for (its handles and their state), else None.
+/// --watch: what a waiting thread waits for (its handles and their state), else None.
 pub fn waits_of(id: u32) -> Option<String> {
     let w = WAITS.lock().unwrap().get(&id).cloned()?;
     let g = objects();
@@ -1702,7 +1733,7 @@ pub static LAST_MISSION: Mutex<String> = Mutex::new(String::new());
 /// Whether a host path lies inside the game folder: its nearest folder that exists is below
 /// it, and the folders still missing are plain names (no `..`). The CD's top folder (the game
 /// folder's parent, read as a fallback) is never written.
-fn inside_game(p: &std::path::Path) -> bool {
+pub(crate) fn inside_game(p: &std::path::Path) -> bool {
     inside(super::game_dir(), p)
 }
 
@@ -2273,17 +2304,27 @@ fn get_windows_directory(c: &mut Cpu) -> u32 {
     put_cstr(buf, WINDOWS_DIR, n)
 }
 
-/// VirtualQuery(address, &info, size): one committed read-write page there.
+/// VirtualQuery(address, &info, size): an address on the calling thread's stack (its TIB's
+/// limits) is in one committed region from the stack's low end (Watcom's runtime takes the
+/// allocation base as the stack's end for its stack check: "Stack Overflow!"); anything else
+/// is a committed read-write page of its own.
 fn virtual_query(c: &mut Cpu) -> u32 {
     let (a, p, n) = (arg(c, 0), arg(c, 1), arg(c, 2));
     if n < 28 {
         return 0;
     }
+    let m = mem();
     let page = a & !0xfff;
+    let (hi, lo) = (m.rd32(c.fs_base + 4), m.rd32(c.fs_base + 8));
+    let (base, size) = if (lo..hi).contains(&a) {
+        (lo, hi - page)
+    } else {
+        (page, 0x1000)
+    };
     // base, allocation base, allocation protect, region size, state, protect, type
-    let info = [page, page, 4, 0x1000, 0x1000, 4, 0x2_0000];
+    let info = [page, base, 4, size, 0x1000, 4, 0x2_0000];
     for (k, v) in info.into_iter().enumerate() {
-        mem().wr32(p + 4 * k as u32, v);
+        m.wr32(p + 4 * k as u32, v);
     }
     28
 }
@@ -2674,6 +2715,9 @@ pub const IMPORTS: &[Import] = &[
     ),
     ("GetWindowsDirectoryA", 2, get_windows_directory),
     ("VirtualQuery", 3, virtual_query),
+    ("DosDateTimeToFileTime", 3, dos_date_time_to_file_time),
+    ("FileTimeToDosDateTime", 3, file_time_to_dos_date_time),
+    ("WriteProfileStringA", 3, write_profile_string),
     ("GetExitCodeProcess", 2, get_exit_code_process),
     ("GetModuleFileNameW", 3, get_module_file_name_w),
     ("CreateSemaphoreA", 4, create_semaphore),

@@ -220,7 +220,20 @@ fn direct_play_lobby_create(c: &mut Cpu) -> u32 {
     0x8877_0000 | 1000
 }
 
+/// acmMetrics(hao, metric, &value): ACM_METRIC_MAX_SIZE_FORMAT (50) is the largest format
+/// structure (WAVEFORMATEX with the extra bytes of ADPCM); others are not known (no codecs).
+fn acm_metrics(c: &mut Cpu) -> u32 {
+    const ACM_METRIC_MAX_SIZE_FORMAT: u32 = 50;
+    const MMSYSERR_NOTSUPPORTED: u32 = 8;
+    if arg(c, 1) != ACM_METRIC_MAX_SIZE_FORMAT || arg(c, 2) == 0 {
+        return MMSYSERR_NOTSUPPORTED;
+    }
+    mem().wr32(arg(c, 2), 50);
+    0
+}
+
 pub const IMPORTS: &[Import] = &[
+    ("acmMetrics", 3, acm_metrics),
     ("DrawDibOpen", 0, draw_dib_open),
     ("DrawDibClose", 1, ret1),
     ("DrawDibDraw", 13, ret1),

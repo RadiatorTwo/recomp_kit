@@ -13,8 +13,8 @@ Framework in `crates/`: copied from recomp_kit KITCOMMIT.
 ## 2. Window and menu
 
 - [ ] the game opens its window (missing imports implemented in win32, or in this crate)
-- [ ] the main menu shows (`MYGAME_SHOT`)
-- [ ] the menu answers to mouse and keys (`MYGAME_INPUT`)
+- [ ] the main menu shows (`--shot`)
+- [ ] the menu answers to mouse and keys (`--input`)
 
 ## 3. Playing
 

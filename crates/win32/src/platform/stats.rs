@@ -1,6 +1,6 @@
 //! The setting "ShowFps" (REG_DWORD in the game's key, default off; `Game::fps_key` switches
-//! it, F12 unless the game names another; `<PREFIX>_STATS=0/1` over it; on with
-//! `<PREFIX>_SAMPLE=1` too): frames a second and frame times,
+//! it, F12 unless the game names another; `--stats=0/1` over it; on with
+//! `--sample` too): frames a second and frame times,
 //! drawn by us in the window's top left corner, so no overlay tool (RivaTuner) has to hook into
 //! our GL. Counted are the new pictures shown (`picture`: Glide's and 2D frames), not the
 //! window's repaints. The text is the last half second's: frames a second and the mean frame
@@ -9,7 +9,7 @@
 //! ms. Each column shows the mean frame time of the frames ending in it and the two columns
 //! before (50 ms), or, taller, a frame longer than a column that it lies within (a hitch stays
 //! as tall as it was). Yellow above 8.3 ms (under 120 fps), red above 16.7 ms (under 60 fps).
-//! Redrawn 60 times a second; not in <PREFIX>_SHOT's pictures.
+//! Redrawn 60 times a second; not in --shot's pictures.
 use super::dialog::draw::glyph;
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};

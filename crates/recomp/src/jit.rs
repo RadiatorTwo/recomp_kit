@@ -185,10 +185,10 @@ pub fn compile_cached(
     let t0 = Instant::now();
     let id_of = |addr: u32| originals.get(&addr).copied().unwrap_or(ids[&addr]);
 
-    // the cache is only for code that does not count its calls (<PREFIX>_COUNT: their counters'
+    // the cache is only for code that does not count its calls (--count: their counters'
     // addresses are constants in it)
     let cache = cache.filter(|_| rt::count_file().is_none());
-    // nor with inlining switched off (`<PREFIX>_NO_INLINE=1`, for comparing)
+    // nor with inlining switched off (`--no-inline`, for comparing)
     let cache = cache.filter(|_| crate::config::env("NO_INLINE").is_none());
     let hooked: std::collections::HashSet<u32> = hooks.iter().map(|h| h.0).collect();
     let mut blobs = cache.and_then(|(path, key)| load(path, &key));
@@ -540,7 +540,7 @@ fn save(path: &Path, key: &[u8; 32], blobs: &[Blob]) {
 }
 
 /// Where the code of each guest instruction starts (host address, guest address), sorted;
-/// with `<PREFIX>_SAMPLE` only.
+/// with `--sample` only.
 static GUEST_LOCS: std::sync::OnceLock<Vec<(usize, u32)>> = std::sync::OnceLock::new();
 
 /// The guest instruction whose compiled code holds host address `host`, if known.
@@ -622,7 +622,7 @@ fn load(path: &Path, key: &[u8; 32]) -> Option<Vec<Blob>> {
     (r.at == data.len()).then_some(blobs)
 }
 
-/// `<PREFIX>_DUMP=<hex address>`: the machine code compiled for that function, disassembled to
+/// `--dump=<hex address>`: the machine code compiled for that function, disassembled to
 /// stderr (with the cache file not read).
 pub fn dump_of(addr: u32) -> bool {
     static A: OnceLock<Option<u32>> = OnceLock::new();

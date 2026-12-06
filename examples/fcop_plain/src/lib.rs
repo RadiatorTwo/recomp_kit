@@ -2,7 +2,7 @@
 //! self-modifying code's patch table and its function list, no hooks. It should reach the main
 //! menu and play the first mission as the original does (4:3, the game's own input).
 //!
-//! The function list (a Ghidra export) is read at run time from `FCOP_FUNCTIONS` (default:
+//! The function list (a Ghidra export) is read at run time from `--functions` (default:
 //! future_rust_cop's data/functions.json next to this repository); nothing derived from the
 //! game is in this repository.
 //!
@@ -23,7 +23,6 @@ static VERSIONS: [Version; 1] = [Version {
 
 static ID: Identity = Identity {
     title: "Future Cop: L.A.P.D.",
-    env_prefix: "FCOP",
     exe: "FCopLAPD.exe",
     versions: &VERSIONS,
     install_dir: r"C:\FCopLAPD",
@@ -50,10 +49,10 @@ impl Game for FutureCop {
     }
 
     fn functions(&self, _img: &recomp::image::Image) -> Vec<(u32, u32, String)> {
-        let path = std::env::var("FCOP_FUNCTIONS")
-            .unwrap_or("../future_rust_cop/data/functions.json".into());
+        let path = recomp::config::env("FUNCTIONS")
+            .unwrap_or_else(|| "../future_rust_cop/data/functions.json".into());
         let json = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("{path}: {e} (set FCOP_FUNCTIONS)"));
+            .unwrap_or_else(|e| panic!("{path}: {e} (give --functions=<file>)"));
         recomp::image::load_functions(&json)
     }
 

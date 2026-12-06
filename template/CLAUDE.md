@@ -45,11 +45,12 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   look, in the style of the game's menus (GUIDE 8g).
 - `src/hooks.rs`: game functions replaced by Rust (`call_original` runs the game's own).
 - `data/symbols.txt`: what we know about the game's functions and data, by address.
-- Switches (prefix `MYGAME_`, still environment variables from recomp_kit, to be moved to
-  command-line arguments): `TRACE_API=1` every import call, `TRACE_MSG=1` window
-  messages, `WATCH=1` where the game is every 2 s, `SHOT=file.png` screenshots,
-  `INPUT="5000:click@320,240 8000:Enter"` scripted input, `RECORD=file.txt` records input,
-  `NO_VIDEO=1`, `WINDOW=1280x960`, `COUNT=file` calls per function.
+- Switches are command-line options of the EXE (`recomp::config::env` reads `--name=value`,
+  or `--name` alone for 1; no environment variable is read): `--trace-api` every import call,
+  `--trace-msg` window messages, `--watch` where the game is every 2 s, `--shot=file.png`
+  screenshots, `--input="5000:click@320,240 8000:Enter"` scripted input, `--record=file.txt`
+  records input, `--no-video`, `--window=1280x960`, `--count=file` calls per function. The
+  EXE's path, if given, is the first argument that is not an option.
 
 ## Known facts about the game
 

@@ -1,4 +1,4 @@
-//! `<PREFIX>_SAMPLE=1` (`FCOP_SAMPLE` for Future Cop): where the game thread spends its time.
+//! `--sample` (`--sample` for Future Cop): where the game thread spends its time.
 //! A host thread stops the thread that swaps Glide's buffers some 2000 times a second, reads
 //! its instruction pointer and counts it for the recompiled function it is in (the nearest
 //! start below it; hooked functions by their lifted originals), or the host module.
@@ -67,7 +67,7 @@ fn sample(h: windows_sys::Win32::Foundation::HANDLE) {
         starts.last().map_or(0, |s| s.0) + 0x10000,
     );
     let mut counts: HashMap<String, u32> = HashMap::new();
-    // `<PREFIX>_SAMPLE=insn`: by guest instruction too (`jit::guest_at`)
+    // `--sample=insn`: by guest instruction too (`jit::guest_at`)
     let by_insn = recomp::config::env("SAMPLE").is_some_and(|v| v == "insn");
     let mut insns: HashMap<u32, u32> = HashMap::new();
     let mut modules = HashMap::new();
@@ -124,7 +124,7 @@ fn sample(h: windows_sys::Win32::Foundation::HANDLE) {
                 let i = starts.partition_point(|s| s.0 <= a);
                 match i.checked_sub(1).map(|i| starts[i]) {
                     None => "?".to_string(),
-                    // the function <PREFIX>_DUMP shows: by place in its machine code (the
+                    // the function --dump shows: by place in its machine code (the
                     // dump's offsets)
                     Some((p, g)) if recomp::jit::dump_of(g) => {
                         format!("{}+{:x}", recomp::image::named(g), a - p)

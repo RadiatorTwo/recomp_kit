@@ -590,14 +590,14 @@ fn paint(
             .collect();
         (px, rw as u32, rh as u32)
     });
-    // <PREFIX>_STATS' display, after the screenshot
+    // --stats' display, after the screenshot
     if let Some(new) = l.stats.then(super::stats::pixels) {
         draw_stats(gl, l.blit, new, w, h);
     }
     out
 }
 
-/// <PREFIX>_STATS' display in the top left corner, twice its size from 900 rows on (`new`: its
+/// --stats' display in the top left corner, twice its size from 900 rows on (`new`: its
 /// pixels when they changed). Its texture is shared by the contexts.
 fn draw_stats(gl: &glow::Context, blit: glow::Program, new: Option<Vec<u32>>, w: u32, h: u32) {
     static TEX: std::sync::OnceLock<glow::Texture> = std::sync::OnceLock::new();

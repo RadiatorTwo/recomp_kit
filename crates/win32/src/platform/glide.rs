@@ -193,7 +193,7 @@ struct Hd {
 pub const FILTER_CHOICES: &[u32] = &[0, 1, 2, 4, 8, 16];
 static FILTER: AtomicU32 = AtomicU32::new(16);
 
-/// The saved choice (default: anisotropic 16x); `<PREFIX>_FILTER=<n>` overrides it.
+/// The saved choice (default: anisotropic 16x); `--filter=<n>` overrides it.
 pub fn filtering() -> u32 {
     if let Some(n) = recomp::config::env("FILTER")
         .ok_or(())
@@ -211,7 +211,7 @@ pub fn filtering() -> u32 {
 pub const MSAA_CHOICES: &[u32] = &[0, 2, 4, 8];
 static MSAA: AtomicU32 = AtomicU32::new(4);
 
-/// The saved choice (REG_DWORD `Msaa`, default 4x); `<PREFIX>_MSAA=<n>` overrides it.
+/// The saved choice (REG_DWORD `Msaa`, default 4x); `--msaa=<n>` overrides it.
 pub fn msaa() -> u32 {
     if let Some(n) = recomp::config::env("MSAA")
         .ok_or(())
@@ -306,6 +306,11 @@ struct Glide {
     /// the one they were converted with
     palette: Vec<u32>,
     palette_stamp: u64,
+    /// the two NCC tables (grTexDownloadTable types 0 and 1) as the 256 colours of a YIQ
+    /// texel (4 bits Y, 2 I, 2 Q), their hashes, and the one grTexNCCTable chose
+    ncc: [Vec<u32>; 2],
+    ncc_stamp: [u64; 2],
+    ncc_sel: usize,
     state: State,
     /// Vertex attributes, so that changing them draws nothing yet: the colour and alpha
     /// combine units (function, factor, local, other, invert), the constant colour (ARGB) and
@@ -883,7 +888,7 @@ fn lod_size(lod: u32, aspect: u32) -> (u32, u32) {
 }
 
 /// Texels of a format as RGBA bytes (alpha 255 where the format has none); P_8 and AP_88
-/// through `palette` (0RGB).
+/// through `palette` (0RGB), YIQ_422 and AYIQ_8422 through an NCC table's 256 colours.
 fn convert(format: u32, src: &[u8], n: usize, palette: &[u32]) -> Vec<u8> {
     let rd8 = |k: u32| src[k as usize];
     let rd16 = |k: u32| u16::from_le_bytes([src[k as usize], src[k as usize + 1]]);
@@ -933,13 +938,13 @@ fn convert(format: u32, src: &[u8], n: usize, palette: &[u32]) -> Vec<u8> {
                 let i = rd8(k);
                 [i, i, i, 255]
             }
-            // P_8
-            5 => {
+            // P_8, and YIQ_422 through the NCC table's colours
+            1 | 5 => {
                 let [r, g, b] = pal(rd8(k));
                 [r, g, b, 255]
             }
-            // AP_88
-            0xe => {
+            // AP_88, AYIQ_8422
+            9 | 0xe => {
                 let v = rd16(2 * k);
                 let [r, g, b] = pal(v as u8);
                 [r, g, b, (v >> 8) as u8]
@@ -970,7 +975,12 @@ fn stage(t: &mut Texture, r0: u32, r1: u32, px: &[u8]) {
 
 /// Whether a texture format reads the palette.
 fn paletted(format: u32) -> bool {
-    matches!(format, 5 | 0xe)
+    matches!(format, 1 | 5 | 9 | 0xe)
+}
+
+/// Whether a texture format reads an NCC table (YIQ_422, AYIQ_8422).
+fn ncc(format: u32) -> bool {
+    matches!(format, 1 | 9)
 }
 
 /// 0xRRGGBB as a 565 pixel.
@@ -1195,6 +1205,9 @@ impl Glide {
                 downloads: 0,
                 palette: vec![0; 256],
                 palette_stamp: palette_hash(&[0; 256]),
+                ncc: [vec![0; 256], vec![0; 256]],
+                ncc_stamp: [palette_hash(&[0; 256]); 2],
+                ncc_sel: 0,
                 cc: [1, 0, 0, 0, 0],
                 ac: [1, 0, 0, 0, 0],
                 constant: 0xffff_ffff,
@@ -2473,7 +2486,8 @@ impl Glide {
         }
         let n = ((r1 - r0 + 1) * w) as usize;
         let bytes_in = mem().slice(data, n * bytes_per_texel(format) as usize);
-        let mut px = convert(format, bytes_in, n, &self.palette);
+        let (table, table_stamp) = self.table(format);
+        let mut px = convert(format, bytes_in, n, table);
         let key = super::hd::hash(format, w, r1 - r0 + 1, bytes_in);
         if let Some(x) = crate::game::game().glide() {
             x.recolour(key, &mut px);
@@ -2485,7 +2499,7 @@ impl Glide {
             .collect();
         super::hd::dump(key, w, r1 - r0 + 1, &original);
         let t = self.textures.get_mut(&addr).unwrap();
-        t.pal_stamp = self.palette_stamp;
+        t.pal_stamp = table_stamp;
         stage(t, r0, r1, &px);
         // the replacements read the original's layer: up at once
         if self.hd.is_some() {
@@ -2495,10 +2509,28 @@ impl Glide {
         }
     }
 
+    /// The colours a texture format looks its texels up in, and their hash: the NCC table
+    /// chosen for YIQ formats, else the palette.
+    fn table(&self, format: u32) -> (&[u32], u64) {
+        if ncc(format) {
+            (&self.ncc[self.ncc_sel], self.ncc_stamp[self.ncc_sel])
+        } else {
+            (&self.palette, self.palette_stamp)
+        }
+    }
+
     /// A texture of a palette format drawn after the palette changed: its texels converted
     /// again with the palette now (Glide looks them up when drawing).
     fn repalette(&mut self, addr: u32) {
-        let (palette, stamp) = (&self.palette, self.palette_stamp);
+        let Some(format) = self.textures.get(&addr).map(|t| t.format) else {
+            return;
+        };
+        // the fields apart (`table` borrows all of self)
+        let (palette, stamp) = if ncc(format) {
+            (&self.ncc[self.ncc_sel], self.ncc_stamp[self.ncc_sel])
+        } else {
+            (&self.palette, self.palette_stamp)
+        };
         let Some(t) = self.textures.get_mut(&addr) else {
             return;
         };
@@ -3567,8 +3599,8 @@ fn tex_download_mipmap_level_partial(c: &mut Cpu) -> u32 {
     0
 }
 
-/// grTexDownloadTable(tmu, type, data): the palette (GR_TEXTABLE_PALETTE, 2: 256 0RGB
-/// entries); NCC tables (0, 1) are not done (their YIQ textures are drawn magenta).
+/// grTexDownloadTable(tmu, type, data): an NCC table (GR_TEXTABLE_NCC0, NCC1: a GuNccTable)
+/// or the palette (GR_TEXTABLE_PALETTE, 2: 256 0RGB entries).
 fn tex_download_table(c: &mut Cpu) -> u32 {
     table(arg(c, 1), arg(c, 2), 0, 255);
     0
@@ -3582,9 +3614,19 @@ fn tex_download_table_partial(c: &mut Cpu) -> u32 {
 }
 
 fn table(ty: u32, data: u32, start: u32, end: u32) {
+    if ty < 2 {
+        let colours = ncc_colours(data);
+        with(|g, _| {
+            let k = ty as usize;
+            if g.ncc[k] != colours {
+                g.ncc_stamp[k] = palette_hash(&colours);
+                g.ncc[k] = colours;
+            }
+        });
+        return;
+    }
     if ty != 2 {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| log!("glide: NCC tables (grTexDownloadTable type {ty}) not done"));
+        log!("warn: grTexDownloadTable type {ty} not known");
         return;
     }
     let m = mem();
@@ -3599,6 +3641,35 @@ fn table(ty: u32, data: u32, start: u32, end: u32) {
             g.palette_stamp = palette_hash(&g.palette);
         }
     });
+}
+
+/// A GuNccTable (yRGB[16] bytes, iRGB[4][3] and qRGB[4][3] 9-bit signed) as the 0RGB
+/// colour of each YIQ texel: Y from bits 7..4, I from 3..2, Q from 1..0, each channel
+/// y + i + q clamped to 0..255.
+fn ncc_colours(p: u32) -> Vec<u32> {
+    let m = mem();
+    let y: Vec<i32> = (0..16).map(|k| m.rd8(p + k) as i32).collect();
+    // 9-bit signed values (0x1fd is -3), not extended to 16 bits
+    let iq = |at: u32, k: u32, ch: u32| {
+        let v = (m.rd16(p + at + 6 * k + 2 * ch) & 0x1ff) as i32;
+        if v & 0x100 != 0 { v - 0x200 } else { v }
+    };
+    (0..256u32)
+        .map(|t| {
+            let (yy, i, q) = (y[(t >> 4) as usize], t >> 2 & 3, t & 3);
+            (0..3).fold(0, |c, ch| {
+                let v = (yy + iq(16, i, ch) + iq(40, q, ch)).clamp(0, 255) as u32;
+                c << 8 | v
+            })
+        })
+        .collect()
+}
+
+/// grTexNCCTable(tmu, table): which NCC table YIQ textures read (0 or 1).
+fn tex_ncc_table(c: &mut Cpu) -> u32 {
+    let k = (arg(c, 1) & 1) as usize;
+    with(|g, _| g.ncc_sel = k);
+    0
 }
 
 /// A palette's contents as a number (FNV-1a; never 0, a texture's "converted with none").
@@ -3632,6 +3703,17 @@ fn sst_screen_width(c: &mut Cpu) -> u32 {
     w
 }
 
+/// grSstVRetraceOn: whether the screen is in its vertical retrace, on a 60 Hz clock of our
+/// own (the first millisecond of each period). Games wait for it in a loop to pace themselves
+/// (Test Drive 4 waits 64 retraces on its title screens).
+fn sst_vretrace_on(_: &mut Cpu) -> u32 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    let us = START.get_or_init(Instant::now).elapsed().as_micros() as u64;
+    (us % 16_667 < 1_000) as u32
+}
+
 fn sst_screen_height(_: &mut Cpu) -> u32 {
     with(|g, _| g.res.1).unwrap_or(480)
 }
@@ -3649,6 +3731,8 @@ const FUNCTIONS: &[(&str, fn(&mut Cpu) -> u32)] = &[
     ("grSstControl", ret1),
     ("grSstScreenWidth", sst_screen_width),
     ("grSstScreenHeight", sst_screen_height),
+    ("grSstVRetraceOn", sst_vretrace_on),
+    ("grErrorSetCallback", ret0),
     ("grBufferClear", buffer_clear),
     ("grBufferSwap", buffer_swap),
     ("grDrawTriangle", draw_triangle),
@@ -3708,6 +3792,7 @@ const FUNCTIONS: &[(&str, fn(&mut Cpu) -> u32)] = &[
     ),
     ("grTexSource", tex_source),
     ("grTexDownloadTable", tex_download_table),
+    ("grTexNCCTable", tex_ncc_table),
     ("grTexDownloadTablePartial", tex_download_table_partial),
     ("grGlideGetVersion", glide_get_version),
     // pictures are shown by the present thread: none waits in a queue

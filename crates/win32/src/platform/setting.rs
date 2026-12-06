@@ -1,5 +1,5 @@
-//! An on/off setting: a REG_DWORD in the game's key, an environment switch over it
-//! (`<PREFIX>_<env>`, "0" off, anything else on). Kept in memory after the first read.
+//! An on/off setting: a REG_DWORD in the game's key, a command-line switch over it
+//! (`--<env>=0` off, anything else on). Kept in memory after the first read.
 
 use super::advapi32;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -13,7 +13,7 @@ pub struct Setting {
 }
 
 impl Setting {
-    /// `value`: the registry value's name; `env`: the switch without the prefix ("": none,
+    /// `value`: the registry value's name; `env`: the switch's name as `config::env` takes it ("": none,
     /// new settings have no switch: they live in the port's menu).
     pub const fn new(value: &'static str, env: &'static str, default: bool) -> Setting {
         Setting {

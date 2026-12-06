@@ -1,30 +1,27 @@
-//! What the core needs to know about the game that runs: the prefix of its environment
-//! switches (`FCOP_` for Future Cop: `FCOP_COUNT`, `FCOP_TRACE_API`...) and what CPUID
-//! reports. Set once at start.
+//! The switches (command-line options of the EXE: `--count=file`, `--trace-api`...; no
+//! environment variable is read) and what CPUID reports.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-static PREFIX: OnceLock<&'static str> = OnceLock::new();
-
-/// The switches' prefix, e.g. "FCOP" (without the underscore). Before the first `env`.
-pub fn set_env_prefix(p: &'static str) {
-    let _ = PREFIX.set(p);
+/// The command-line option of a switch: `arg_name("TRACE_API")` = "--trace-api".
+pub fn arg_name(name: &str) -> String {
+    format!("--{}", name.to_ascii_lowercase().replace('_', "-"))
 }
 
-/// The prefix ("RECOMP" if none was set).
-pub fn env_prefix() -> &'static str {
-    PREFIX.get().copied().unwrap_or("RECOMP")
-}
-
-/// The full name of a switch: `env_name("COUNT")` = "FCOP_COUNT".
-pub fn env_name(name: &str) -> String {
-    format!("{}_{name}", env_prefix())
-}
-
-/// A switch's value, if set.
+/// A switch's value, if given on the command line: `--name=value`, or `--name` alone for "1".
+/// No environment variable is read.
 pub fn env(name: &str) -> Option<String> {
-    std::env::var(env_name(name)).ok()
+    let want = arg_name(name);
+    std::env::args().skip(1).find_map(|a| match a.split_once('=') {
+        Some((k, v)) if k == want => Some(v.to_string()),
+        None if a == want => Some("1".to_string()),
+        _ => None,
+    })
+}
+
+/// The first command-line argument that is not an option (`--...`): the EXE's path, if given.
+pub fn positional() -> Option<String> {
+    std::env::args().skip(1).find(|a| !a.starts_with("--"))
 }
 
 /// Is the switch set to something other than "" and "0"?
