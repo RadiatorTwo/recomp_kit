@@ -1,9 +1,10 @@
 //! Self-modifying code. Old renderers write immediates, displacements and branch offsets of
-//! their own inner loops (`mov [code address], x`), and some rewrite code from a patch table
-//! (Future Cop: one per pixel format, 555/565). Fields that are exactly an operand are read
-//! from guest memory by the generated code; instructions whose other bytes change get one
-//! version per encoding the table can produce, chosen at run time by comparing the bytes in
-//! guest memory. What the game has beyond `mov [code], x` comes in `SmcSpec`.
+//! their own inner loops (`mov [code address], x`, also x87 stores such as Test Drive 4's
+//! `fstp dword [code address]`), and some rewrite code from a patch table (Future Cop: one per
+//! pixel format, 555/565). Fields that are exactly an operand are read from guest memory by
+//! the generated code; instructions whose other bytes change get one version per encoding the
+//! table can produce, chosen at run time by comparing the bytes in guest memory. What the game
+//! has beyond these stores comes in `SmcSpec`.
 
 use crate::discover::{Code, Program};
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
@@ -19,7 +20,7 @@ pub struct PatchTable {
     pub variants: usize,
 }
 
-/// What a game's self-modifying code has beyond `mov [code address], x`.
+/// What a game's self-modifying code has beyond `mov [code address], x` and x87 stores.
 #[derive(Clone, Debug, Default)]
 pub struct SmcSpec {
     pub patch_tables: Vec<PatchTable>,
@@ -54,11 +55,15 @@ impl Smc {
         starts.sort_unstable();
         starts.dedup();
 
-        // fields: what `mov [code address], x` writes, and the patch table's entries
+        // fields: what `mov [code address], x` and the x87 stores write (Test Drive 4 stores
+        // its near plane with `fstp dword [code]`), and the patch table's entries
         let mut fields: BTreeMap<u32, (u32, Option<Vec<u32>>)> = BTreeMap::new();
         for &a in &starts {
             let i = code.at(a).unwrap();
-            if i.mnemonic() == Mnemonic::Mov
+            if matches!(
+                i.mnemonic(),
+                Mnemonic::Mov | Mnemonic::Fst | Mnemonic::Fstp | Mnemonic::Fist | Mnemonic::Fistp
+            )
                 && i.op0_kind() == OpKind::Memory
                 && i.memory_base() == Register::None
                 && i.memory_index() == Register::None

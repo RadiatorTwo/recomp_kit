@@ -173,6 +173,9 @@
   types 0/1, grTexNCCTable) for YIQ_422 / AYIQ_8422 textures, grSstVRetraceOn on a 60 Hz
   clock, grErrorSetCallback. winmm: mmio (read and write, `mmio.rs`), acmMetrics,
   joyGetNumDevs. kernel32: DosDateTimeToFileTime, FileTimeToDosDateTime, WriteProfileStringA.
+- From rust_drive_4 (2026-12-06): `Smc::find` takes x87 stores into code (fst, fstp, fist,
+  fistp), not only mov (Test Drive 4's near plane in a compare's immediate; test
+  `x87_store_into_code`). LESSONS Discovery.
 
 ## Open code fixes (known from future_rust_cop, not yet in the kit)
 

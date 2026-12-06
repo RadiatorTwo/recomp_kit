@@ -374,6 +374,13 @@ White. Most apply to any game of that time. Add new ones here.
   them ends, past the filler, `gap_starts`); functions share tails that are called on their
   own (an operand naming an instruction start becomes an entry); operands go before data
   words (surer). `ret n` with n not a multiple of 4 marks data decoded as code.
+- Self-modifying code is not only `mov [code], x`: Test Drive 4 stores its near plane with
+  `fstp dword [code]` into the immediate of `cmp edx, 77665544h` (its placeholder) that
+  decides whether a track vertex is divided by its depth. Missed, the placeholder stayed:
+  nothing far was divided, the whole landscape and sky landed far above the screen and the
+  picture looked like a camera pointing at the ground. `Smc::find` takes x87 stores (fst,
+  fstp, fist, fistp) too. A placeholder like 0x77665544 or 0x12345678 in an operand is the
+  sign: `rtools smc` must list it.
 
 ## Game logic and frame rate
 

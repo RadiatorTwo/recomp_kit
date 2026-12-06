@@ -1,6 +1,6 @@
 //! Self-modifying code: a snippet rewrites a shift count, a displacement and a jump offset in
-//! its own code (like the game's renderer), and the recompiled code must follow. Needs no
-//! game files.
+//! its own code (like the game's renderer), another a compare's immediate with an x87 store
+//! (Test Drive 4's near plane), and the recompiled code must follow. Needs no game files.
 
 mod common;
 
@@ -8,6 +8,7 @@ use common::{Guest, SCRATCH, Snippet, TEXT};
 use iced_x86::code_asm::*;
 use iced_x86::{BlockEncoderOptions, IcedError};
 use recomp::rt::{EAX, EDX, ESI};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 /// Addresses of the fields and jump targets, from a first assembly (code_asm cannot write
@@ -126,5 +127,56 @@ fn self_modifying() {
             if k % 2 == 0 { 1 } else { 2 },
             "jump through a rewritten offset"
         );
+    }
+}
+
+/// The address of `cmp edx, imm32` in `fst_smc`, from a first assembly.
+static CMP: AtomicU32 = AtomicU32::new(0);
+
+/// (float, value): the float's bits become the compare's immediate (`fstp dword [code]`, as
+/// Test Drive 4 stores its near plane); eax = 1 when value >= those bits (unsigned), else 0
+fn fst_smc(a: &mut CodeAssembler) -> Result<(), IcedError> {
+    fst_smc_with(a, CMP.load(Ordering::Relaxed)).map(|_| ())
+}
+
+fn fst_smc_with(a: &mut CodeAssembler, cmp: u32) -> Result<CodeLabel, IcedError> {
+    let mut at = a.create_label();
+    let mut below = a.create_label();
+    a.fld(dword_ptr(esp + 4))?;
+    a.fstp(dword_ptr(cmp + 2))?; // cmp edx, imm32 (81 FA imm32)
+    a.mov(edx, dword_ptr(esp + 8))?;
+    a.xor(eax, eax)?;
+    a.set_label(&mut at)?;
+    a.cmp(edx, 0x7766_5544)?;
+    a.jb(below)?;
+    a.mov(eax, 1)?;
+    a.set_label(&mut below)?;
+    a.ret()?;
+    Ok(at)
+}
+
+#[test]
+fn x87_store_into_code() {
+    let mut a = CodeAssembler::new(32).unwrap();
+    let l = fst_smc_with(&mut a, TEXT).unwrap();
+    let r = a
+        .assemble_options(
+            TEXT as u64,
+            BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS,
+        )
+        .unwrap();
+    let cmp = r.label_ip(&l).unwrap() as u32;
+    CMP.store(cmp, Ordering::Relaxed);
+
+    let g = Guest::new(&[("fst_smc", fst_smc)]);
+    assert!(g.smc.imm.contains_key(&cmp), "compare's immediate found");
+    for (f, v, want) in [
+        (2.0f32, 0x4000_0001u32, 1),
+        (2.0, 0x3fff_ffff, 0),
+        (100.0, 0x42c8_0000, 1),
+        (100.0, 0x4000_0000, 0),
+    ] {
+        let cpu = g.call(0, &[f.to_bits(), v]);
+        assert_eq!(cpu.r[EAX], want, "{v:#x} against the stored {f}");
     }
 }
