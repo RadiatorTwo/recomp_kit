@@ -1219,6 +1219,8 @@ pub const JOY_IMPORTS: &[Import] = &[
     ("joyGetNumDevs", 0, joy_get_num_devs),
     ("joyGetDevCapsA", 3, joy_get_dev_caps),
     ("joyGetPosEx", 2, joy_get_pos_ex),
+    // joyConfigChanged(flags): nothing to read again
+    ("joyConfigChanged", 1, super::ret0),
 ];
 
 // ---- the system keyboard and mouse ---------------------------------------------------------------

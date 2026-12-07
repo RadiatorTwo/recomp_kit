@@ -1684,6 +1684,35 @@ fn unhook(c: &mut Cpu) -> u32 {
     st().hooks.retain(|h| h.0 != id);
     1
 }
+/// CharToOemA(from, to): the text as it is (ASCII stays the same).
+fn char_to_oem(c: &mut Cpu) -> u32 {
+    let (from, to) = (arg(c, 0), arg(c, 1));
+    if from != to {
+        let s = cstr(from);
+        put_cstr(to, &s, s.len() as u32 + 1);
+    }
+    1
+}
+
+/// EnumWindows(callback, lparam): every window, until the callback answers 0.
+fn enum_windows(c: &mut Cpu) -> u32 {
+    let (cb, lp) = (arg(c, 0), arg(c, 1));
+    let wins: Vec<u32> = st().wins.keys().copied().collect();
+    for h in wins {
+        if guest_call(c, cb, &[h, lp]) == 0 {
+            break;
+        }
+    }
+    1
+}
+
+/// CreateDialogParamA(instance, template, parent, procedure, lparam): modeless dialogs are
+/// not made (Ultim@te Race shows "waiting" boxes with them and goes on without one).
+fn create_dialog_param(c: &mut Cpu) -> u32 {
+    log!("CreateDialogParamA template {:#x}: no modeless dialog", arg(c, 1));
+    0
+}
+
 fn load_resource_handle(_: &mut Cpu) -> u32 {
     0x5500
 }
@@ -1837,6 +1866,18 @@ pub const IMPORTS: &[Import] = &[
     ("SetKeyboardState", 1, ret1),
     ("GetKeyboardLayoutNameA", 1, get_keyboard_layout_name),
     ("GetUpdateRect", 3, get_update_rect),
+    // the update region is always empty (NULLREGION): our windows are drawn by us
+    ("GetUpdateRgn", 3, |_| 1),
+    ("InvalidateRgn", 3, invalidate_rect),
+    ("ValidateRgn", 2, validate_rect),
+    ("CharToOemA", 2, char_to_oem),
+    ("CreateAcceleratorTableA", 2, load_resource_handle),
+    ("DestroyAcceleratorTable", 1, ret1),
+    ("EnumWindows", 2, enum_windows),
+    ("LoadCursorFromFileA", 1, load_resource_handle),
+    // class values (icon, cursor, brush): nothing changes, the old value was 0
+    ("SetClassLongA", 3, ret0),
+    ("CreateDialogParamA", 5, create_dialog_param),
     ("BringWindowToTop", 1, ret1),
     // no clipboard: OpenClipboard fails
     ("OpenClipboard", 1, ret0),

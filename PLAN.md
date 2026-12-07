@@ -176,6 +176,18 @@
 - From rust_drive_4 (2026-12-06): `Smc::find` takes x87 stores into code (fst, fstp, fist,
   fistp), not only mov (Test Drive 4's near plane in a compare's immediate; test
   `x87_store_into_code`). LESSONS Discovery.
+- From ultimate_race_rust (Ultim@te Race Pro, 2026-12-07): the 16-bit `pusha`/`popa` in the
+  lifter (test `pusha16` in `tests/misc.rs`). Imports: RegCreateKeyA, RegDeleteKeyA,
+  GetProfileStringA, GetPriorityClass, ReadProcessMemory, SearchPathA, CreateFileMappingA /
+  MapViewOfFile / UnmapViewOfFile (from black_white_recomp), WinExec, CharToOemA,
+  CreateAcceleratorTableA, DestroyAcceleratorTable, EnumWindows, LoadCursorFromFileA,
+  SetClassLongA, CreateDialogParamA (no modeless dialogs: 0), GetUpdateRgn (always
+  NULLREGION), InvalidateRgn, ValidateRgn, CreateRectRgn, GetRegionData, joyConfigChanged.
+  LoadLibraryA of a missing DLL sets error 1157 (Windows 9x) instead of 126. DirectDraw keeps
+  24- and 32-bit surfaces asked for with a pixel format (masks 0xff0000/0xff00/0xff), Blt
+  and colour fills convert between 16, 24 and 32 bits. Glide: grDrawPolygon,
+  grDrawPlanarPolygon, grAADrawPolygon, guFogGenerateExp, grHints / grTexDetailControl /
+  grTexLodBiasValue (ignored), snapped screen coordinates (`unsnap`). LESSONS Windows.
 
 ## Open code fixes (known from future_rust_cop, not yet in the kit)
 

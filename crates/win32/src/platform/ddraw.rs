@@ -116,6 +116,44 @@ fn to_rgb(p: u16) -> u32 {
     e(r) << 16 | e(g) << 8 | e(b)
 }
 
+/// 0RGB to a 555 pixel.
+fn from_rgb(c: u32) -> u16 {
+    ((c >> 9 & 0x7c00) | (c >> 6 & 0x3e0) | (c >> 3 & 0x1f)) as u16
+}
+
+/// A pixel of `bpp` bits as it is in memory (8: a palette index, 16: 555, 24 and 32: 0RGB).
+fn read_px(a: u32, bpp: u32) -> u32 {
+    let m = mem();
+    match bpp {
+        8 => m.rd8(a) as u32,
+        16 => m.rd16(a) as u32,
+        24 => m.rd16(a) as u32 | (m.rd8(a + 2) as u32) << 16,
+        _ => m.rd32(a),
+    }
+}
+
+fn write_px(a: u32, bpp: u32, v: u32) {
+    let m = mem();
+    match bpp {
+        8 => m.wr8(a, v as u8),
+        16 => m.wr16(a, v as u16),
+        24 => {
+            m.wr16(a, v as u16);
+            m.wr8(a + 2, (v >> 16) as u8);
+        }
+        _ => m.wr32(a, v),
+    }
+}
+
+/// A pixel from one surface's format into another's (palette indices stay as they are).
+fn convert_px(v: u32, from: u32, to: u32) -> u32 {
+    if from == to || from == 8 || to == 8 {
+        return v;
+    }
+    let rgb = if from == 16 { to_rgb(v as u16) } else { v & 0xff_ffff };
+    if to == 16 { from_rgb(rgb) as u32 } else { rgb }
+}
+
 /// When the primary surface changed without being shown yet. Blits only mark it: the game
 /// draws a screen in many blits, and showing each one makes the menu flicker as it builds up.
 /// It is shown when the game gets its messages again (`show_pending`), at a flip, or 50 ms
@@ -348,13 +386,13 @@ fn dd_create_surface(c: &mut Cpu) -> u32 {
             log!("warn: CreateSurface without a size (flags {flags:#x}, caps {caps:#x})");
             return DDERR_INVALIDPARAMS;
         }
-        let s = new_surface(
-            &mut d,
-            w,
-            h,
-            if bpp == 8 { 8 } else { 16 },
-            caps | DDSCAPS_VIDEOMEMORY,
-        );
+        // 24 and 32 bits as asked (Ultim@te Race loads its TGA pictures into such surfaces in
+        // system memory), every other depth is 555
+        let bpp = match bpp {
+            8 | 24 | 32 => bpp,
+            _ => 16,
+        };
+        let s = new_surface(&mut d, w, h, bpp, caps | DDSCAPS_VIDEOMEMORY);
         if flags & DDSD_CKSRCBLT != 0 {
             d.surfaces.get_mut(&s).unwrap().ckey = Some((m.rd32(desc + 0x40), m.rd32(desc + 0x44)));
         }
@@ -398,9 +436,14 @@ fn pixel_format(p: u32, bpp: u32) {
         m.wr32(p + 4, 0x60); // DDPF_RGB | DDPF_PALETTEINDEXED8
     } else {
         m.wr32(p + 4, 0x40); // DDPF_RGB
-        m.wr32(p + 0x10, RMASK);
-        m.wr32(p + 0x14, GMASK);
-        m.wr32(p + 0x18, BMASK);
+        let masks = if bpp == 16 {
+            [RMASK, GMASK, BMASK]
+        } else {
+            [0xff_0000, 0xff00, 0xff]
+        };
+        for (k, mask) in masks.into_iter().enumerate() {
+            m.wr32(p + 0x10 + 4 * k as u32, mask);
+        }
     }
 }
 
@@ -648,19 +691,15 @@ fn clip(dst: &Surface, src: Option<&Surface>, d: &mut [i32; 4], s: &mut [i32; 4]
 }
 
 fn fill(s: &Surface, r: [i32; 4], color: u32) {
-    let m = mem();
     let x0 = r[0].clamp(0, s.w as i32) as u32;
     let x1 = r[2].clamp(0, s.w as i32) as u32;
     let y0 = r[1].clamp(0, s.h as i32) as u32;
     let y1 = r[3].clamp(0, s.h as i32) as u32;
+    let bytes = s.bpp / 8;
     for y in y0..y1 {
         let row = s.pixels + y * s.pitch;
         for x in x0..x1 {
-            if s.bpp == 8 {
-                m.wr8(row + x, color as u8)
-            } else {
-                m.wr16(row + 2 * x, color as u16)
-            }
+            write_px(row + x * bytes, s.bpp, color);
         }
     }
 }
@@ -674,6 +713,7 @@ fn copy(dst: &Surface, src: &Surface, dr: [i32; 4], sr: [i32; 4], key: Option<(u
         return;
     }
     let bytes = (src.bpp / 8) as i32;
+    let dbytes = dst.bpp / 8;
     // a plain copy row by row (source and destination may be the same surface)
     if dw == sw && dh == sh && key.is_none() && src.bpp == dst.bpp {
         let order: Vec<i32> = if dst.pixels == src.pixels && dr[1] > sr[1] {
@@ -701,20 +741,12 @@ fn copy(dst: &Surface, src: &Surface, dr: [i32; 4], sr: [i32; 4], key: Option<(u
                 continue;
             }
             let sa = src.pixels + sy as u32 * src.pitch + (sx * bytes) as u32;
-            let v = if src.bpp == 8 {
-                m.rd8(sa) as u32
-            } else {
-                m.rd16(sa) as u32
-            };
+            let v = read_px(sa, src.bpp);
             if key.is_some_and(|(lo, hi)| v >= lo && v <= hi) {
                 continue;
             }
             let da = dst.pixels + (dr[1] + y) as u32 * dst.pitch;
-            if dst.bpp == 8 {
-                m.wr8(da + dx as u32, v as u8);
-            } else {
-                m.wr16(da + 2 * dx as u32, v as u16);
-            }
+            write_px(da + dx as u32 * dbytes, dst.bpp, convert_px(v, src.bpp, dst.bpp));
         }
     }
 }

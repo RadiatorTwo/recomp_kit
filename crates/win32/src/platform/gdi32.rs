@@ -667,6 +667,18 @@ fn delete_object(c: &mut Cpu) -> u32 {
     (gone || delete_palette(h)) as u32
 }
 
+/// GetRegionData(region, size, RGNDATA*): an empty region (a header without rectangles).
+fn get_region_data(c: &mut Cpu) -> u32 {
+    let (size, p) = (arg(c, 1), arg(c, 2));
+    if p != 0 && size >= 32 {
+        let m = mem();
+        m.slice(p, 32).fill(0);
+        m.wr32(p, 32); // dwSize
+        m.wr32(p + 4, 1); // RDH_RECTANGLES
+    }
+    32
+}
+
 fn get_object_type(c: &mut Cpu) -> u32 {
     obj(arg(c, 0)).map_or(0, |o| o.kind())
 }
@@ -1054,6 +1066,9 @@ pub const IMPORTS: &[Import] = &[
     ("SelectObject", 2, select_object),
     ("CreateDIBSection", 6, create_dib_section),
     ("DeleteObject", 1, delete_object),
+    // regions only for the update region, which is always empty (GetUpdateRgn)
+    ("CreateRectRgn", 4, |_| new_obj(Obj::Region)),
+    ("GetRegionData", 3, get_region_data),
     ("TextOutA", 5, text_out),
     ("ExtTextOutA", 8, ext_text_out),
     ("GetTextExtentPoint32A", 4, get_text_extent_point),

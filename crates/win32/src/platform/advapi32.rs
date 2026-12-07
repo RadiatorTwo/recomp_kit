@@ -282,6 +282,52 @@ fn reg_create_key_ex(c: &mut Cpu) -> u32 {
     OK
 }
 
+/// RegCreateKeyA(key, sub key, out): opens the key, made first if it is not there.
+fn reg_create_key(c: &mut Cpu) -> u32 {
+    let (h, sub, out) = (arg(c, 0), arg(c, 1), arg(c, 2));
+    let mut r = reg();
+    let Some(p) = r.path(h, sub) else {
+        return NOT_FOUND;
+    };
+    if trace() {
+        log!("reg: create {p}");
+    }
+    r.key_mut(&p);
+    let k = r.open_key(p);
+    mem().wr32(out, k);
+    OK
+}
+
+/// RegDeleteKeyA(key, sub key): the key with its values and the keys below it (as Windows 98).
+fn reg_delete_key(c: &mut Cpu) -> u32 {
+    let (h, sub) = (arg(c, 0), arg(c, 1));
+    let mut r = reg();
+    let Some(p) = r.path(h, sub) else {
+        return NOT_FOUND;
+    };
+    if trace() {
+        log!("reg: delete {p}");
+    }
+    let lower = p.to_ascii_lowercase();
+    let below = format!("{lower}\\");
+    let gone: Vec<String> = r
+        .keys
+        .keys()
+        .filter(|k| {
+            let k = k.to_ascii_lowercase();
+            k == lower || k.starts_with(&below)
+        })
+        .cloned()
+        .collect();
+    if gone.is_empty() {
+        return NOT_FOUND;
+    }
+    for k in gone {
+        r.keys.remove(&k);
+    }
+    OK
+}
+
 fn reg_close_key(c: &mut Cpu) -> u32 {
     reg().open.remove(&arg(c, 0));
     OK
@@ -362,6 +408,8 @@ pub const IMPORTS: &[Import] = &[
     ("RegOpenKeyA", 3, reg_open_key),
     ("RegOpenKeyExA", 5, reg_open_key_ex),
     ("RegCreateKeyExA", 9, reg_create_key_ex),
+    ("RegCreateKeyA", 3, reg_create_key),
+    ("RegDeleteKeyA", 2, reg_delete_key),
     ("RegCloseKey", 1, reg_close_key),
     ("RegQueryValueExA", 6, reg_query_value_ex),
     ("RegSetValueExA", 6, reg_set_value_ex),

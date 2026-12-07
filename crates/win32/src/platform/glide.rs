@@ -2009,7 +2009,7 @@ impl Glide {
         let flip = self.lower_left.then_some(self.space.1 as f32);
         let ext = crate::game::game().glide();
         let xy = |v: u32| {
-            let (x, y) = (f32::from_bits(m.rd32(v)), f32::from_bits(m.rd32(v + 4)));
+            let (x, y) = (unsnap(f32::from_bits(m.rd32(v))), unsnap(f32::from_bits(m.rd32(v + 4))));
             // the game's own place for the vertex (one more precise than Glide got)
             let (x, y) = ext
                 .and_then(|e| e.vertex(x, y, f32::from_bits(m.rd32(v + 0x20))))
@@ -3188,6 +3188,43 @@ fn draw_polygon_vertex_list(c: &mut Cpu) -> u32 {
     0
 }
 
+/// A screen coordinate without the "snap" games add (x + 3 * 2^18, as the Glide SDK
+/// recommends: the float's lowest bits are then the hardware's fixed point). The hardware
+/// only reads those bits, so the added value is gone (Ultim@te Race).
+fn unsnap(x: f32) -> f32 {
+    const SNAP: f32 = (3 << 18) as f32;
+    if x >= SNAP - 262_144.0 { x - SNAP } else { x }
+}
+
+/// grDrawPolygon(n, int ilist[n], GrVertex vlist[]): a convex polygon of the vertices the
+/// indices name, as a fan of triangles. grDrawPlanarPolygon and grAADrawPolygon (the same
+/// arguments) are drawn the same way.
+fn draw_polygon(c: &mut Cpu) -> u32 {
+    let (n, ilist, vlist) = (arg(c, 0), arg(c, 1), arg(c, 2));
+    let m = mem();
+    let v = |k: u32| vlist + 0x3c * m.rd32(ilist + 4 * k);
+    with(|g, gl| {
+        for k in 1..n.saturating_sub(1) {
+            g.add(gl, glow::TRIANGLES, &[v(0), v(k), v(k + 1)]);
+        }
+    });
+    0
+}
+
+/// guFogGenerateExp(GrFog_t table[64], float density): exponential fog, as the Glide SDK
+/// makes it: 1 - e^(-density w), scaled so that the farthest entry is 255.
+fn fog_generate_exp(c: &mut Cpu) -> u32 {
+    let (p, density) = (arg(c, 0), f32::from_bits(arg(c, 1)) as f64);
+    let w = |i: u32| 2f64.powi(3 + (i >> 2) as i32) / (8 - (i & 3)) as f64;
+    let scale = 1.0 / (1.0 - (-density * w(63)).exp());
+    let m = mem();
+    for i in 0..64 {
+        let f = ((1.0 - (-density * w(i)).exp()) * scale).clamp(0.0, 1.0);
+        m.wr8(p + i, (f * 255.0) as u8);
+    }
+    0
+}
+
 fn buffer_swap(_: &mut Cpu) -> u32 {
     super::sample::start();
     let shown = with(|g, gl| {
@@ -3786,6 +3823,15 @@ const FUNCTIONS: &[(&str, fn(&mut Cpu) -> u32)] = &[
     ("grBufferClear", buffer_clear),
     ("grBufferSwap", buffer_swap),
     ("grDrawTriangle", draw_triangle),
+    ("grDrawPolygon", draw_polygon),
+    ("grDrawPlanarPolygon", draw_polygon),
+    ("grAADrawPolygon", draw_polygon),
+    ("guFogGenerateExp", fog_generate_exp),
+    // hints about the vertices (GR_HINT_STWHINT), the detail texture and the LOD bias: the
+    // picture does not need them
+    ("grHints", ret0),
+    ("grTexDetailControl", ret0),
+    ("grTexLodBiasValue", ret0),
     ("guDrawTriangleWithClip", draw_triangle),
     ("grDrawLine", draw_line),
     ("grDrawPoint", draw_point),

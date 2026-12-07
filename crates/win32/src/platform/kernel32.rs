@@ -51,6 +51,8 @@ pub enum Obj {
         entries: Vec<FindEntry>,
         next: usize,
     },
+    /// CreateFileMappingA of a file
+    Mapping(Arc<Mutex<std::fs::File>>),
 }
 
 pub struct Objects {
@@ -89,6 +91,7 @@ pub fn object_kinds() -> Vec<(u32, u32)> {
                     Obj::Heap => 6,
                     Obj::Find { .. } => 7,
                     Obj::Semaphore { .. } => 8,
+                    Obj::Mapping(_) => 9,
                 },
             )
         })
@@ -2342,6 +2345,139 @@ fn get_profile_int(c: &mut Cpu) -> u32 {
     arg(c, 2)
 }
 
+/// GetProfileStringA(section, key, default, buf, n): win.ini has nothing, the default is
+/// copied.
+fn get_profile_string(c: &mut Cpu) -> u32 {
+    let (def, buf, n) = (arg(c, 2), arg(c, 3), arg(c, 4));
+    let def = if def == 0 { String::new() } else { cstr(def) };
+    put_cstr(buf, &def, n)
+}
+
+/// GetPriorityClass(process): NORMAL_PRIORITY_CLASS.
+fn get_priority_class(_: &mut Cpu) -> u32 {
+    0x20
+}
+
+/// ReadProcessMemory(process, from, to, n, &done): our own memory only, copied.
+fn read_process_memory(c: &mut Cpu) -> u32 {
+    let (from, to, n, done) = (arg(c, 1), arg(c, 2), arg(c, 3), arg(c, 4));
+    let m = mem();
+    let bytes = m.slice(from, n as usize).to_vec();
+    m.slice(to, n as usize).copy_from_slice(&bytes);
+    if done != 0 {
+        m.wr32(done, n);
+    }
+    1
+}
+
+/// SearchPathA(path, file, extension, n, buf, &file part): the file (with the extension if it
+/// has none) in the folder given, else in the game's folder; its full path into buf.
+fn search_path(c: &mut Cpu) -> u32 {
+    let (dir, file, ext, n, buf, part) =
+        (arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3), arg(c, 4), arg(c, 5));
+    let mut name = cstr(file);
+    if ext != 0 && !name.rsplit(['\\', '/']).next().unwrap_or("").contains('.') {
+        name += &cstr(ext);
+    }
+    let dir = if dir != 0 {
+        cstr(dir)
+    } else {
+        crate::game::id().install_dir.to_string()
+    };
+    let full = if name.contains(':') || name.starts_with('\\') {
+        name
+    } else {
+        format!("{}\\{name}", dir.trim_end_matches('\\'))
+    };
+    if !host_path(&full).exists() {
+        set_last_error(ERROR_FILE_NOT_FOUND);
+        return 0;
+    }
+    if full.len() as u32 >= n {
+        return full.len() as u32 + 1;
+    }
+    let k = put_cstr(buf, &full, n);
+    if part != 0 {
+        let at = full.rfind('\\').map_or(0, |i| i + 1) as u32;
+        mem().wr32(part, buf + at);
+    }
+    k
+}
+
+/// The views MapViewOfFile gave: address -> (file, offset, length, written back).
+static VIEWS: Mutex<BTreeMap<u32, (Arc<Mutex<std::fs::File>>, u64, u32, bool)>> =
+    Mutex::new(BTreeMap::new());
+
+/// CreateFileMappingA(file, security, protect, size high, size low, name): a mapping of a
+/// file we opened; a size past the file's end makes the file that long (as Windows does).
+fn create_file_mapping(c: &mut Cpu) -> u32 {
+    let (h, hi, lo) = (arg(c, 0), arg(c, 3), arg(c, 4));
+    let Some(f) = file_of(h) else {
+        log!("CreateFileMappingA({h:#x}): only files can be mapped");
+        set_last_error(ERROR_INVALID_HANDLE);
+        return 0;
+    };
+    let size = (hi as u64) << 32 | lo as u64;
+    {
+        let g = f.lock().unwrap();
+        if size > g.metadata().map_or(0, |m| m.len()) && g.set_len(size).is_err() {
+            set_last_error(5); // ERROR_ACCESS_DENIED
+            return 0;
+        }
+    }
+    objects().add(Obj::Mapping(f))
+}
+
+/// MapViewOfFile(mapping, access, offset high, offset low, bytes): the file's bytes copied
+/// into guest memory; a view with FILE_MAP_WRITE (2) is written back by UnmapViewOfFile.
+fn map_view_of_file(c: &mut Cpu) -> u32 {
+    let (h, access, hi, lo, n) = (arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3), arg(c, 4));
+    let f = match objects().map.get(&h) {
+        Some(Obj::Mapping(f)) => f.clone(),
+        _ => {
+            set_last_error(ERROR_INVALID_HANDLE);
+            return 0;
+        }
+    };
+    let at = (hi as u64) << 32 | lo as u64;
+    let mut g = f.lock().unwrap();
+    let len = g.metadata().map_or(0, |m| m.len()).saturating_sub(at);
+    let n = if n == 0 { len } else { (n as u64).min(len) } as u32;
+    let p = alloc(n.max(1));
+    let pos = g.stream_position().unwrap_or(0);
+    let ok = g.seek(SeekFrom::Start(at)).is_ok() && g.read_exact(mem().slice(p, n as usize)).is_ok();
+    let _ = g.seek(SeekFrom::Start(pos));
+    drop(g);
+    if !ok {
+        free(p);
+        return 0;
+    }
+    VIEWS.lock().unwrap().insert(p, (f, at, n, access & 2 != 0));
+    p
+}
+
+/// UnmapViewOfFile(address): a writable view goes back into its file.
+fn unmap_view_of_file(c: &mut Cpu) -> u32 {
+    let p = arg(c, 0);
+    let Some((f, at, n, write)) = VIEWS.lock().unwrap().remove(&p) else {
+        return 0;
+    };
+    if write {
+        let mut g = f.lock().unwrap();
+        let pos = g.stream_position().unwrap_or(0);
+        let _ = g.seek(SeekFrom::Start(at)).and_then(|_| g.write_all(mem().slice(p, n as usize)));
+        let _ = g.seek(SeekFrom::Start(pos));
+    }
+    free(p);
+    1
+}
+
+/// WinExec(command, show): no other program is started; 2 is ERROR_FILE_NOT_FOUND.
+fn win_exec(c: &mut Cpu) -> u32 {
+    log!("WinExec {:?}: not started", cstr(arg(c, 0)));
+    2
+}
+
 /// LoadModule(name, parameters): no other programs run (ERROR_FILE_NOT_FOUND, below 32).
 fn load_module(c: &mut Cpu) -> u32 {
     log!("LoadModule {:?}: not started", cstr(arg(c, 0)));
@@ -2536,7 +2672,9 @@ fn load_library(c: &mut Cpu) -> u32 {
         return h;
     }
     log!("LoadLibraryA({name}): not available");
-    set_last_error(126);
+    // ERROR_DLL_NOT_FOUND, as Windows 95 and 98 answer (NT: 126). Ultim@te Race takes any
+    // other code for a driver that is there but failed (SGL.DLL: "PowerVR detected")
+    set_last_error(1157);
     0
 }
 fn get_proc_address(c: &mut Cpu) -> u32 {
@@ -2706,6 +2844,14 @@ pub const IMPORTS: &[Import] = &[
     ("GetTempFileNameA", 4, get_temp_file_name),
     ("CreateProcessA", 10, create_process),
     ("GetProfileIntA", 3, get_profile_int),
+    ("GetProfileStringA", 5, get_profile_string),
+    ("GetPriorityClass", 1, get_priority_class),
+    ("ReadProcessMemory", 5, read_process_memory),
+    ("SearchPathA", 6, search_path),
+    ("CreateFileMappingA", 6, create_file_mapping),
+    ("MapViewOfFile", 5, map_view_of_file),
+    ("UnmapViewOfFile", 1, unmap_view_of_file),
+    ("WinExec", 2, win_exec),
     ("GetPrivateProfileIntA", 4, get_private_profile_int),
     ("GetPrivateProfileStringA", 6, get_private_profile_string),
     (

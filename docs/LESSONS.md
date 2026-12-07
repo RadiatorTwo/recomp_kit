@@ -220,6 +220,18 @@ White. Most apply to any game of that time. Add new ones here.
   a thread's GL work must be flushed before another context uses it (only while two draw:
   flushing every call cost ~7%). The window's thread may be busy running the game: it makes
   a shared context ahead, so a thread drawing first does not wait for it.
+- Answer as Windows 95/98 did, not as NT does, where a game tells cases apart by the error:
+  Ultim@te Race Pro takes any LoadLibraryA error other than 1157 (ERROR_DLL_NOT_FOUND) for
+  "the PowerVR driver is there but broken" and stops with a message box.
+- A surface asked for with a pixel format gets that format, also when it differs from the
+  display's (24-bit system-memory surfaces for TGA pictures under a 16-bit display): the
+  game reads the format back and fails when it is not what it asked for.
+- Glide games may add the SDK's "snap" (3 * 2^18) to screen x and y so that the float's low
+  bits are the hardware's fixed point; the hardware ignores the rest. Take it off before
+  drawing (`glide.rs` `unsnap`), else every polygon lies far off screen and only the
+  clear colour shows.
+- A game's own error handler is worth a hook early: it often gets the message text (Ultim@te
+  Race: 0x494040, text in ecx) where the message box shows only "Direct X error".
 - PlayStation ports may divide by zero on purpose-free paths (a depth of exactly 0): the
   PlayStation does not trap. `Game::div_by_zero_goes_on` divides by 1 and logs once.
 

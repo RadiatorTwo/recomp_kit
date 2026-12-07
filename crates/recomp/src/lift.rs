@@ -149,7 +149,7 @@ pub fn unsupported(i: &Instruction) -> Option<String> {
     let ok = match m {
         Mov | Movzx | Movsx | Lea | Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc
         | Dec | Neg | Not | Shl | Sal | Shr | Sar | Rol | Ror | Rcl | Rcr | Push | Pop | Pushad
-        | Popad | Pushfd | Popfd | Pushf | Popf | Lahf | Sahf | Clc | Stc | Cmc | Cld | Std
+        | Popad | Pusha | Popa | Pushfd | Popfd | Pushf | Popf | Lahf | Sahf | Clc | Stc | Cmc | Cld | Std
         | Xchg | Bt | Bts | Btr | Btc | Cdq | Cwde | Cbw | Cwd | Xlatb | Div | Idiv | Leave
         | Nop | Wait | Pause | Cli | Sti | Cpuid | Rdtsc | Movsb | Movsw | Movsd | Stosb
         | Stosw | Stosd | Lodsb | Lodsw | Lodsd | Scasb | Scasw | Scasd | Cmpsb | Cmpsw | Cmpsd
@@ -1575,6 +1575,33 @@ impl<'a, 'f> Lifter<'a, 'f> {
                 for k in [3, 2, 1, 0] {
                     let v = self.pop32();
                     self.set_reg(k, v);
+                }
+            }
+            // the 16-bit forms: the low halves only, the upper halves are kept on popa
+            Pusha => {
+                let s = self.reg(4);
+                for k in [0, 1, 2, 3, 4, 5, 6, 7] {
+                    let v = if k == 4 { s } else { self.reg(k) };
+                    let v = self.b.ins().ireduce(I16, v);
+                    let sp = self.reg(4);
+                    let sp = self.b.ins().iadd_imm_s(sp, -2);
+                    self.set_reg(4, sp);
+                    self.store(sp, v);
+                }
+            }
+            Popa => {
+                for k in [7, 6, 5, 4, 3, 2, 1, 0] {
+                    let sp = self.reg(4);
+                    if k != 4 {
+                        let v = self.load(sp, 2);
+                        let v = self.b.ins().uextend(I32, v);
+                        let old = self.reg(k);
+                        let hi = self.b.ins().band_imm_u(old, 0xffff_0000);
+                        let v = self.b.ins().bor(hi, v);
+                        self.set_reg(k, v);
+                    }
+                    let sp = self.b.ins().iadd_imm_s(sp, 2); // the saved sp is skipped
+                    self.set_reg(4, sp);
                 }
             }
             Pushfd | Pushf => {

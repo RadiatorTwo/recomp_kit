@@ -6,7 +6,7 @@ mod common;
 use common::{Guest, Rng, SCRATCH, Snippet};
 use iced_x86::IcedError;
 use iced_x86::code_asm::*;
-use recomp::rt::{EAX, EBX, ECX, EDI, EDX, ESP};
+use recomp::rt::{EAX, EBP, EBX, ECX, EDI, EDX, ESI, ESP};
 
 /// (src, dst): 32 bytes through mm0-mm3 with movq, plus a dword through movd mm4/ecx
 fn mmx(a: &mut CodeAssembler) -> Result<(), IcedError> {
@@ -138,7 +138,22 @@ fn farptr(a: &mut CodeAssembler) -> Result<(), IcedError> {
     a.ret()
 }
 
-const SNIPPETS: [(&str, Snippet); 8] = [
+/// 16-bit pusha/popa: every register's low half comes back, the upper halves stay as they
+/// were before popa (all ones), esp balanced
+fn pusha16(a: &mut CodeAssembler) -> Result<(), IcedError> {
+    let regs = [eax, ecx, edx, ebx, ebp, esi, edi];
+    for (k, &r) in regs.iter().enumerate() {
+        a.mov(r, 0x1111_0000 * (k as u32 + 1) + k as u32 + 1)?;
+    }
+    a.pusha()?;
+    for &r in &regs {
+        a.mov(r, -1)?;
+    }
+    a.popa()?;
+    a.ret()
+}
+
+const SNIPPETS: [(&str, Snippet); 9] = [
     ("mmx", mmx),
     ("ports", ports),
     ("segs", segs),
@@ -147,6 +162,7 @@ const SNIPPETS: [(&str, Snippet); 8] = [
     ("flags16", flags16),
     ("bsfr", bsfr),
     ("farptr", farptr),
+    ("pusha16", pusha16),
 ];
 
 #[test]
@@ -240,4 +256,10 @@ fn misc() {
         );
         assert_eq!(cpu.r[EBX], (lo % 10 == 0) as u32, "aam ZF {x:#x}");
     }
+
+    let cpu = g.call(8, &[]);
+    for (k, r) in [EAX, ECX, EDX, EBX, EBP, ESI, EDI].into_iter().enumerate() {
+        assert_eq!(cpu.r[r], 0xffff_0000 | (k as u32 + 1), "popa into register {r}");
+    }
+    assert_eq!(cpu.r[ESP], 0x0020_0000 - 0x100, "pusha/popa balanced");
 }
