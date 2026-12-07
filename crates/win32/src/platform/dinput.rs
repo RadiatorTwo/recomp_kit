@@ -526,10 +526,18 @@ fn update() {
         trace_states(&now);
     }
     if super::record::on() {
-        // the first real pad (with a press between two reads held for one)
-        let e = now.iter().find(|e| e.id.is_some());
-        let p = e.map_or(Pad::default(), |e| e.pad);
-        let buttons = p.buttons | e.map_or(0, |e| e.pressed & !pressed_before(e.id));
+        // the first real pad, with `pads_as_one` all of them (with a press between two reads
+        // held for one)
+        let real = now.iter().filter(|e| e.id.is_some());
+        let real: Vec<&Entry> = if as_one() {
+            real.collect()
+        } else {
+            real.take(1).collect()
+        };
+        let p = together(real.iter().map(|e| &e.pad));
+        let buttons = real
+            .iter()
+            .fold(p.buttons, |a, e| a | e.pressed & !pressed_before(e.id));
         let mut v = [0.0; CONTROLS.len()];
         for (k, x) in v.iter_mut().enumerate().take(15) {
             *x = (buttons >> k & 1) as f32;
@@ -543,9 +551,7 @@ fn update() {
         super::record::pad(&v);
     }
     // Start is player 1's (the pause); menus take it from the pad that works them (`menupad`)
-    let choices = *PLAYER_DEVICES.lock().unwrap();
-    let was = assigned(&pads, 0, choices, true).is_some_and(|k| pads[k].pad.start);
-    let start = assigned(&now, 0, choices, true).is_some_and(|k| now[k].pad.start);
+    let (was, start) = (game_pad(&pads, 0).start, game_pad(&now, 0).start);
     *pads = now;
     send_rumble(&pads);
     if was != start {
@@ -609,7 +615,7 @@ fn send_rumble(pads: &[Entry]) {
     let wanted = *RUMBLE.lock().unwrap();
     for (k, e) in pads.iter().enumerate() {
         let (weak, strong) = (0..2u32)
-            .filter(|&p| VIBRATION[p as usize].get() && connected(pads, p) == Some(k))
+            .filter(|&p| VIBRATION[p as usize].get() && connected(pads, p).contains(&k))
             .map(|p| wanted[p as usize])
             .fold((0, 0), |a, m| (a.0.max(m.0), a.1.max(m.1)));
         match e.id {
@@ -710,11 +716,63 @@ pub fn forget_presses() {
     }
 }
 
-/// The connected pad behind the game's pad n. The game always sees two pads (`enum_devices`),
+/// The game's `pads_as_one`: every pad is each of the game's pads.
+fn as_one() -> bool {
+    crate::game::game().pads_as_one()
+}
+
+/// The connected pads (their index in `pads`) behind player p's pad: the one `assigned`, or
+/// with `as_one` every pad while the player has none chosen.
+fn behind(
+    pads: &[Entry],
+    player: usize,
+    choices: [Option<usize>; 2],
+    as_one: bool,
+    share_single: bool,
+) -> Vec<usize> {
+    if as_one && choices[player].is_none() {
+        return (0..pads.len()).collect();
+    }
+    assigned(pads, player, choices, share_single).into_iter().collect()
+}
+
+/// The connected pads behind the game's pad n. The game always sees two pads (`enum_devices`),
 /// so pads plugged in later work: player i's (`assigned`: pad i, or the one chosen), one alone
-/// serves both (as the game shares a single pad), none reads as centred and released.
-fn connected(pads: &[Entry], n: u32) -> Option<usize> {
-    assigned(pads, n.min(1) as usize, *PLAYER_DEVICES.lock().unwrap(), true)
+/// serves both (as the game shares a single pad), none reads as centred and released. With
+/// `pads_as_one` every pad (`behind`).
+fn connected(pads: &[Entry], n: u32) -> Vec<usize> {
+    let choices = *PLAYER_DEVICES.lock().unwrap();
+    behind(pads, n.min(1) as usize, choices, as_one(), true)
+}
+
+/// Pads together: buttons and Start held on any, the triggers and each stick from the pad that
+/// has them out furthest.
+fn together<'a>(pads: impl IntoIterator<Item = &'a Pad>) -> Pad {
+    pads.into_iter().fold(Pad::default(), |a, p| {
+        let further = |s: usize| {
+            let len = |p: &Pad| p.stick[s].hypot(p.stick[s + 1]);
+            if len(p) > len(&a) {
+                [p.stick[s], p.stick[s + 1]]
+            } else {
+                [a.stick[s], a.stick[s + 1]]
+            }
+        };
+        let (l, r) = (further(0), further(2));
+        Pad {
+            stick: [l[0], l[1], r[0], r[1]],
+            triggers: [
+                a.triggers[0].max(p.triggers[0]),
+                a.triggers[1].max(p.triggers[1]),
+            ],
+            buttons: a.buttons | p.buttons,
+            start: a.start || p.start,
+        }
+    })
+}
+
+/// The game's pad n now, from the pads behind it.
+fn game_pad(pads: &[Entry], n: u32) -> Pad {
+    together(connected(pads, n).into_iter().map(|k| &pads[k].pad))
 }
 
 /// Pad n as the game reads it: its buttons held or pressed since the last read.
@@ -724,12 +782,10 @@ fn pad(n: u32) -> Pad {
         update();
     }
     let mut pads = PADS.lock().unwrap();
-    let Some(k) = connected(&pads, n) else {
-        return Pad::default();
-    };
-    let e = &mut pads[k];
-    let mut p = e.pad;
-    p.buttons |= std::mem::take(&mut e.pressed);
+    let mut p = game_pad(&pads, n);
+    for k in connected(&pads, n) {
+        p.buttons |= std::mem::take(&mut pads[k].pressed);
+    }
     p
 }
 
@@ -1075,14 +1131,16 @@ static DEVICE: &[Import] = &[
 /// The game's pad n as it is now.
 pub fn current_pad(n: u32) -> Pad {
     let pads = PADS.lock().unwrap();
-    connected(&pads, n).map_or(Pad::default(), |k| pads[k].pad)
+    game_pad(&pads, n)
 }
 
 /// Player p's own pad for the gamepad bindings: pad p or the one chosen (with one pad, player 2
-/// has none).
+/// has none; with `pads_as_one` all pads together).
 pub fn player_pad(p: u32) -> Option<Pad> {
     let pads = PADS.lock().unwrap();
-    assigned(&pads, p.min(1) as usize, *PLAYER_DEVICES.lock().unwrap(), false).map(|k| pads[k].pad)
+    let choices = *PLAYER_DEVICES.lock().unwrap();
+    let ks = behind(&pads, p.min(1) as usize, choices, as_one(), false);
+    (!ks.is_empty()).then(|| together(ks.into_iter().map(|k| &pads[k].pad)))
 }
 
 /// Whether player p's pad is a PlayStation pad (its button pictures, `options`).
@@ -1119,12 +1177,18 @@ pub fn joystick_axes(p: &Pad) -> [f32; 6] {
     ]
 }
 
-/// Joystick n's pad, None when there is no pad n.
+/// Joystick n's pad, None when there is no pad n (with `pads_as_one` all pads together).
 fn joystick_pad(n: u32) -> Option<Pad> {
     if GILRS.with(|g| g.borrow().is_some()) {
         update();
     }
-    PADS.lock().unwrap().get(n as usize).map(|e| e.pad)
+    let pads = PADS.lock().unwrap();
+    let e = pads.get(n as usize)?;
+    Some(if as_one() {
+        together(pads.iter().map(|e| &e.pad))
+    } else {
+        e.pad
+    })
 }
 
 /// joyGetNumDevs: the joysticks the driver supports (Windows: 16), not the ones connected.
@@ -1661,6 +1725,27 @@ mod tests {
         assert_eq!(assigned(&pads, 0, [Some(DISABLED), None], false), None);
         assert_eq!(assigned(&pads, 1, [Some(DISABLED), None], false), Some(0));
         assert_eq!(assigned(&pads, 0, [None, Some(DISABLED)], false), Some(0));
+    }
+
+    #[test]
+    fn pads_as_one() {
+        let pads = [4, 7, 9].map(|id| entry(Some(id), Pad::default(), false));
+        assert_eq!(behind(&pads, 0, [None, None], true, true), vec![0, 1, 2]);
+        assert_eq!(behind(&pads, 1, [None, None], true, true), vec![0, 1, 2]);
+        // a pad chosen in the menu stays the player's only one
+        assert_eq!(behind(&pads, 0, [Some(9), None], true, true), vec![2]);
+        assert_eq!(behind(&pads, 0, [Some(DISABLED), None], true, true), Vec::<usize>::new());
+        assert_eq!(behind(&pads, 0, [None, None], false, true), vec![0]);
+        assert_eq!(behind(&pads[..0], 0, [None, None], true, true), Vec::<usize>::new());
+        // buttons from any, each stick and trigger from the pad that has it furthest
+        let a = Pad { buttons: 1, stick: [0.3, 0.0, 0.0, -0.9], triggers: [0.2, 0.0], start: false };
+        let b = Pad { buttons: 4, stick: [-0.5, 0.5, 0.1, 0.0], triggers: [0.0, 0.7], start: true };
+        let p = together([&a, &b]);
+        assert_eq!(p.buttons, 5);
+        assert!(p.start);
+        assert_eq!(p.stick, [-0.5, 0.5, 0.0, -0.9]);
+        assert_eq!(p.triggers, [0.2, 0.7]);
+        assert!(together([]) == Pad::default());
     }
 
     #[test]

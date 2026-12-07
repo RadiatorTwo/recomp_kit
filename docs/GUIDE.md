@@ -569,6 +569,12 @@ is never replaced by another); `options::swap_pads()` swaps the first two and
 these on a Controls page. In menus one pad works them at a time (the first to press a menu
 button or move its stick, until it lets go), and Start comes from that pad there; in play it
 is player 1's.
+A game without a second player at one screen (no split screen, no coop): `Game::pads_as_one`
+true. Then every pad works the game's pads together (buttons and Start from any, each stick
+and trigger from the pad that has it out furthest, vibration on all), so a second "gamepad"
+that is none (Steam's virtual pad, a HID device, the same pad seen twice) cannot take the
+real pad's place: the pad worked in F10 but not in the game (motorhead_rust issue #13). A pad
+chosen for a player in the menu stays that player's only one.
 Vibration: the port says when (`dinput::rumble(player, weak, strong)`, 0...255, holds until
 the next call; the game's force feedback, or where another version of the game vibrates; see
 future_rust_cop `rumble.rs`); the kit sends it through gilrs (Windows.Gaming.Input with
