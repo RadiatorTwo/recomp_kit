@@ -538,7 +538,10 @@ impl eframe::App for App {
                     }
                 });
             });
-            let bottom = egui::Rect::from_min_max(egui::pos2(inner.left(), inner.bottom() - 38.0), inner.max);
+            let bottom = egui::Rect::from_min_max(
+                egui::pos2(inner.left() + self.l.look.status_inset(), inner.bottom() - 38.0),
+                inner.max,
+            );
             ui.scope_builder(egui::UiBuilder::new().max_rect(bottom), |ui| {
                 ui.horizontal(|ui| {
                     if self.busy {

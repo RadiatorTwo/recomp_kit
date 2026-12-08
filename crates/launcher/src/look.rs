@@ -82,6 +82,12 @@ pub trait Look {
     fn error_colour(&self) -> Color32 {
         Color32::from_rgb(230, 90, 80)
     }
+
+    /// How far the status line starts from the window's left margin (clear of what the
+    /// background draws there).
+    fn status_inset(&self) -> f32 {
+        0.0
+    }
 }
 
 /// egui's own look.
