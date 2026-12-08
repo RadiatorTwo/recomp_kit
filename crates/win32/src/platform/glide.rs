@@ -928,6 +928,11 @@ fn convert(format: u32, src: &[u8], n: usize, palette: &[u32]) -> Vec<u8> {
                 let v = rd16(2 * k) as u32;
                 [e4(v >> 8 & 15), e4(v >> 4 & 15), e4(v & 15), e4(v >> 12)]
             }
+            // ARGB_8888 (Glide 3's 0x12; SGL textures, `sgl.rs`)
+            0x12 => {
+                let at = 4 * k as usize;
+                [src[at + 2], src[at + 1], src[at], src[at + 3]]
+            }
             0xd => {
                 let v = rd16(2 * k);
                 let i = v as u8;
@@ -1009,7 +1014,11 @@ fn pixel16(v: u16, mode: u32) -> [u8; 4] {
 }
 
 fn bytes_per_texel(format: u32) -> u32 {
-    if format >= 8 { 2 } else { 1 }
+    match format {
+        0x12 => 4,
+        8.. => 2,
+        _ => 1,
+    }
 }
 
 impl Hd {
@@ -3894,6 +3903,12 @@ const FUNCTIONS: &[(&str, fn(&mut Cpu) -> u32)] = &[
     // pictures are shown by the present thread: none waits in a queue
     ("grBufferNumPending", ret0),
 ];
+
+/// A Glide function by its name, for a renderer drawn through this one (`sgl.rs`): it reads
+/// its arguments from the guest stack as the game's calls do.
+pub fn function(name: &str) -> Option<fn(&mut Cpu) -> u32> {
+    FUNCTIONS.iter().find(|e| e.0 == name).map(|e| e.1)
+}
 
 /// GetProcAddress on glide2x.dll: a thunk for the name (`_grName@argbytes`).
 pub fn proc_address(name: &str) -> u32 {

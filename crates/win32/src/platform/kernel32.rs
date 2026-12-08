@@ -2663,6 +2663,11 @@ fn load_library(c: &mut Cpu) -> u32 {
     if name.eq_ignore_ascii_case("glide2x.dll") {
         return super::glide::MODULE;
     }
+    // PowerVR's sgl.dll (`sgl.rs`): a PC with both boards, as many had; the game's own menu
+    // chooses (Ultim@te Race)
+    if name.eq_ignore_ascii_case("sgl.dll") {
+        return super::sgl::MODULE;
+    }
     // a game DLL: its DllMain runs now if it has not yet
     if let Some(m) = module::module(&name) {
         module::attach(c, m);
@@ -2673,7 +2678,7 @@ fn load_library(c: &mut Cpu) -> u32 {
     }
     log!("LoadLibraryA({name}): not available");
     // ERROR_DLL_NOT_FOUND, as Windows 95 and 98 answer (NT: 126). Ultim@te Race takes any
-    // other code for a driver that is there but failed (SGL.DLL: "PowerVR detected")
+    // other code for a driver that is there but failed
     set_last_error(1157);
     0
 }
@@ -2686,6 +2691,9 @@ fn get_proc_address(c: &mut Cpu) -> u32 {
     };
     if h == super::glide::MODULE {
         return super::glide::proc_address(&name);
+    }
+    if h == super::sgl::MODULE {
+        return super::sgl::proc_address(&name);
     }
     let a = match module::module_at(h) {
         Some(m) => m.export(&name),

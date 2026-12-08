@@ -174,7 +174,9 @@ name the function).
 ## 6. Picture
 
 - 2D menus through DirectDraw (`ddraw.rs`) mostly work right away.
-- 3D: Glide (`glide.rs`, OpenGL) is done. Direct3D 7 and 9 are in the sibling ports
+- 3D: Glide (`glide.rs`, OpenGL) is done. PowerVR SGL (`sgl.rs`: the "SGL Direct" calls
+  `sgl_*`/`sgltri_*`, drawn through our Glide) is there for games that load SGL.DLL
+  (ultimate_race_rust); both DLLs are offered, the game chooses. Direct3D 7 and 9 are in the sibling ports
   (rustschweine `d3d.rs`, rust_metal `d3d9/`). Bring them into the framework when a game
   needs them.
 - Screenshots: `--shot=shot.png` (every 0.5 s. `{t}` in the name is replaced by the
@@ -607,6 +609,9 @@ game goes into it.
 Rows that need the running game (the pads connected now, guest memory, the window) are
 `Row::run_only`: the launcher leaves them out, and binding rows too (keys and pads are read in
 the game). The rest of a row's functions must work with only the registry.
+A row for a setting the game keeps itself (in memory, saved over ours when it leaves its
+menus) is `Row::launcher_only`: the F10 menu leaves it out (ultimate_race_rust's 3D
+accelerator).
 
 The template's launcher is a workspace of its own (egui's dependencies stay out of the game's
 Cargo.lock), using the game crate as a library (`src/lib.rs`: `GAME`):
