@@ -742,6 +742,16 @@ impl Shared {
         let surface = unsafe { &*self.surface };
         #[cfg(not(windows))]
         take_surface(&self.context, surface);
+        // A context first made current without a surface (off Windows, `without_surface`) has
+        // NONE as the default framebuffer's draw and read buffer, and keeps it once it gets the
+        // window: it drew nothing and the window kept the picture before (Expendable's issue
+        // #2, Linux: the loading picture stayed over the level).
+        #[cfg(not(windows))]
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            self.gl.draw_buffer(glow::BACK);
+            self.gl.read_buffer(glow::BACK);
+        }
         let vsync = VSYNC.load(std::sync::atomic::Ordering::Relaxed);
         if vsync != self.vsync {
             self.vsync = vsync;

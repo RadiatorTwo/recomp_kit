@@ -146,6 +146,10 @@ White. Most apply to any game of that time. Add new ones here.
   it forever (black window before the first video; rustcoil v0.1.2, the same in motorhead_rust).
   Off Windows a context holds the surface only while it draws into the window (under PAINT)
   and is current surfaceless otherwise (`gl.rs`: take_surface, release_surface).
+  A context first made current surfaceless has GL_NONE as its draw and read buffer and keeps
+  it once it gets the window: the present thread drew nothing, the window kept the last
+  picture the window's thread drew (Expendable's issue #2: the loading picture over the
+  running level, Linux only, every setting). `Shared::present` sets BACK after take_surface.
 - Count before optimising a path: a temporary counter in the slow call (`rt_fpu_round`, the
   Glide flush's reasons) told what a profile could not (which operations, which state change).
 - A Glide renderer drew ~250 batches a picture because the game changed the alpha test
