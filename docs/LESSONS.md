@@ -604,6 +604,19 @@ White. Most apply to any game of that time. Add new ones here.
   DwmGetCompositionTimingInfo; its qpcVBlank may be the next refresh, in the future); pick a
   whole fraction of the refresh the game reaches with room (Recoil: at most 240, ~400 max).
   Rounding: 480.001 Hz / 240 is two refreshes, not three.
+- The compositor's timing (DwmGetCompositionTimingInfo, NULL window) is the main display's.
+  A window on another display got the main display's rate: POD's race, locked to it, ran 2x
+  on a 120 Hz display beside a 60 Hz main one, 4x on 240 Hz. `window::vblank` gives it only
+  for a window on the main display at that display's rate, else None; the rate of the
+  window's own display is `window::refresh_hz` (looked up at `pump`, so other threads have
+  it too). Never step a game's logic by the count of swaps either: a picture that misses its
+  refresh makes the game slow; the logic keeps to the clock (GUIDE 8b).
+- For a window on another display the refreshes come from the swaps (`gl::swap_grid`,
+  setting Display pace): with vsync the present thread ends each swap with glFinish, and the
+  swaps' ends, followed like a PLL, give the grid `Pacer::pace_on` keeps to. POD at 240 Hz on
+  a second display: in menus 99% of the ends within a tenth of a refresh of the grid, in a
+  race ~70% (the rest up to 1.7 ms early, the swap not waiting); the grid stays while most
+  fall on it, those off it do not move it.
 - With vsync the driver may queue several swaps ahead of the screen: a menu highlight drawn in
   2D followed the mouse that many refreshes late (Future Cop issue #57). 2D frames (menus,
   videos) shown with vsync end with glFinish (`gl::Gl::draw`); 3D pictures are paced by the

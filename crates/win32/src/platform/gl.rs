@@ -775,6 +775,12 @@ impl Shared {
             }
         }
         let _ = surface.swap_buffers(&self.context);
+        if vsync != 0 && super::frame_limit::display_pace() {
+            // each swap waits for its refresh: nothing queued ahead of the screen, and the
+            // swaps' ends give the refreshes of the window's display (`swap_grid`)
+            unsafe { self.gl.finish() };
+            note_swap(std::time::Instant::now());
+        }
         #[cfg(not(windows))]
         release_surface(&self.context);
         out
@@ -791,6 +797,67 @@ impl Shared {
         release_surface(&self.context);
         out
     }
+}
+
+/// The refreshes of the window's display as the swaps end, followed like a PLL: a refresh
+/// (`at`), the time between two (`every`, from the display's rate and corrected by the swaps:
+/// Windows says 59 for 59.94 Hz) and how many swaps fell on it, less those off it.
+struct Grid {
+    at: std::time::Instant,
+    every: f64,
+    good: u32,
+    /// `good` reached `GRID_GOOD` once: used until it is 0
+    locked: bool,
+}
+
+static GRID: std::sync::Mutex<Option<Grid>> = std::sync::Mutex::new(None);
+
+/// Swaps on the grid (less those off it) before it is used.
+const GRID_GOOD: u32 = 30;
+
+/// A swap (vsync, waited for) ended at `t`: the grid moves a little towards it. A swap off the
+/// grid (one that did not wait: a window the driver does not sync, a hitch) counts against it.
+fn note_swap(t: std::time::Instant) {
+    let Some(hz) = super::window::refresh_hz() else {
+        *GRID.lock().unwrap() = None;
+        return;
+    };
+    let nominal = 1.0 / hz;
+    let mut g = GRID.lock().unwrap();
+    if let Some(gr) = g.as_mut().filter(|gr| (gr.every / nominal - 1.0).abs() < 0.03) {
+        let x = t.saturating_duration_since(gr.at).as_secs_f64() / gr.every;
+        let (k, r) = (x.round(), x - x.round());
+        if k >= 1.0 && r.abs() < 0.25 {
+            // the refresh it fell on, a fifth of the way towards it; the period a little
+            gr.at += std::time::Duration::from_secs_f64((k + 0.2 * r) * gr.every);
+            gr.every += 0.02 * r * gr.every / k;
+            gr.good = (gr.good + 1).min(4 * GRID_GOOD);
+            gr.locked |= gr.good >= GRID_GOOD;
+            return;
+        }
+        // (in a race at times a third of them end early, the swap not waiting: the grid stays
+        // while most fall on it)
+        gr.good = gr.good.saturating_sub(1);
+        if gr.good > 0 {
+            return;
+        }
+    }
+    *g = Some(Grid {
+        at: t,
+        every: nominal,
+        good: 0,
+        locked: false,
+    });
+}
+
+/// The refreshes of the window's display from the swaps' ends (`note_swap`): one of them and
+/// the time between two, as `window::vblank` gives the compositor's. None until enough swaps
+/// fell on the grid, or when they stopped (no vsync, nothing shown for a while).
+pub fn swap_grid() -> Option<(std::time::Instant, std::time::Duration)> {
+    let g = GRID.lock().unwrap();
+    let gr = g.as_ref()?;
+    (gr.locked && gr.at.elapsed() < std::time::Duration::from_millis(200))
+        .then(|| (gr.at, std::time::Duration::from_secs_f64(gr.every)))
 }
 
 /// Vsync: the picture changes only at the display's refresh (no tearing in fullscreen; in a

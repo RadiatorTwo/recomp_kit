@@ -198,6 +198,16 @@ pub fn vsync() -> Row {
     )
 }
 
+/// The pictures kept to the display's refreshes the swaps show (`frame_limit::display_pace`).
+pub fn display_pace() -> Row {
+    Row::on_off(
+        "Display pace",
+        "With VSync pictures keep to the display's own refreshes. Off: by the clock (a periodic stutter)",
+        super::frame_limit::display_pace,
+        super::frame_limit::set_display_pace,
+    )
+}
+
 /// The most pictures a second (`frame_limit`; the port paces with `frame_limit::pace`).
 pub fn max_fps() -> Row {
     Row::choice(

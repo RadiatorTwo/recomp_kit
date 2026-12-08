@@ -174,6 +174,8 @@ pub fn pump(wait: Duration) {
     if !on_main() {
         return;
     }
+    // the window's display for the other threads (`refresh_hz`, `vblank`)
+    let _ = display();
     with_host(|h| {
         if let Some((px, w, hh)) = PENDING.lock().unwrap().take() {
             h.app.frame(&px, w, hh);
@@ -1088,7 +1090,8 @@ pub fn display_modes() -> ((u32, u32), Vec<(u32, u32)>) {
 }
 
 /// The display's refreshes as the desktop's compositor keeps them: when one is (the last or
-/// the next) and the time between two (None when unknown: not Windows, no compositor). Pictures paced by a
+/// the next) and the time between two (None when unknown: not Windows, no compositor, or the
+/// window not on the main display, whose refreshes the compositor gives). Pictures paced by a
 /// clock of their own drift against the display's; this lets a pace keep to its refreshes
 /// (`tween::Pacer::pace_on`).
 #[cfg(windows)]
@@ -1114,6 +1117,13 @@ pub fn vblank() -> Option<(std::time::Instant, Duration)> {
     }
     let secs = |ticks: u64| Duration::from_secs_f64(ticks as f64 / freq as f64);
     let period = secs(info.qpcRefreshPeriod);
+    // the compositor's refreshes are the main display's: only for a window on it, and only
+    // when its rate is the display's (a window on another display got the main display's
+    // rate: a race locked to it ran 2x on 120 Hz beside a 60 Hz main display)
+    let (hz, main) = display();
+    if !main || hz.is_none_or(|hz| (period.as_secs_f64() * hz - 1.0).abs() > 0.02) {
+        return None;
+    }
     // a refresh: the compositor gives the last or the next one
     let (now, vb) = (now as u64, info.qpcVBlank);
     let refresh = if vb <= now {
@@ -1131,34 +1141,41 @@ pub fn vblank() -> Option<(std::time::Instant, Duration)> {
 
 /// The refresh rate of the display the window is on (Hz), looked up again every 2 s (it
 /// changes when the window moves to another display). None when unknown, or when not yet
-/// looked up on the window's thread (other threads get the last value).
+/// looked up on the window's thread (other threads get the last value; `pump` looks it up).
 pub fn refresh_hz() -> Option<f64> {
-    static LAST: Mutex<Option<(std::time::Instant, Option<f64>)>> = Mutex::new(None);
+    display().0
+}
+
+/// The window's display: its refresh rate (`refresh_hz`) and whether it is the main display.
+fn display() -> (Option<f64>, bool) {
+    type Seen = (std::time::Instant, Option<f64>, bool);
+    static LAST: Mutex<Option<Seen>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap();
-    if let Some((at, hz)) = *last {
+    if let Some((at, hz, main)) = *last {
         if at.elapsed() < Duration::from_secs(2) || !on_main() {
-            return hz;
+            return (hz, main);
         }
     } else if !on_main() {
-        return None;
+        return (None, false);
     }
-    let hz = with_host(|h| {
-        h.app
-            .window
-            .as_ref()
-            .and_then(|w| w.current_monitor())
-            .and_then(|m| m.refresh_rate_millihertz())
-    })
-    .filter(|&mhz| mhz >= 20_000)
-    .map(|mhz| mhz as f64 / 1000.0);
-    if last.is_none_or(|(_, old)| old != hz) {
+    let (hz, main) = with_host(|h| {
+        let Some(w) = h.app.window.as_ref() else {
+            return (None, false);
+        };
+        let m = w.current_monitor();
+        let main = m.is_some() && m == w.primary_monitor();
+        (m.and_then(|m| m.refresh_rate_millihertz()), main)
+    });
+    let hz = hz.filter(|&mhz| mhz >= 20_000).map(|mhz| mhz as f64 / 1000.0);
+    if last.is_none_or(|(_, old, was)| old != hz || was != main) {
         log!(
-            "display: refresh rate {}",
-            hz.map_or("unknown".into(), |hz| format!("{hz:.3} Hz"))
+            "display: refresh rate {}{}",
+            hz.map_or("unknown".into(), |hz| format!("{hz:.3} Hz")),
+            if main { "" } else { ", not the main display" }
         );
     }
-    *last = Some((std::time::Instant::now(), hz));
-    hz
+    *last = Some((std::time::Instant::now(), hz, main));
+    (hz, main)
 }
 
 /// Is the window fullscreen?

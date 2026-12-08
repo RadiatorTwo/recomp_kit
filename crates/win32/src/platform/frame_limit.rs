@@ -24,6 +24,19 @@ pub fn set_vsync(on: bool) {
     VSYNC.set(on)
 }
 
+static DISPLAY_PACE: Setting = Setting::new("DisplayPace", "DISPLAY_PACE", true);
+
+/// With vsync each swap waits for its refresh and the pictures keep to the refreshes the swaps
+/// show (`gl::swap_grid`) where the compositor's are another display's. Off: the pictures by
+/// our clock alone there, a picture now and then a refresh early or late (a periodic stutter).
+pub fn display_pace() -> bool {
+    DISPLAY_PACE.get()
+}
+
+pub fn set_display_pace(on: bool) {
+    DISPLAY_PACE.set(on)
+}
+
 /// The menu's choices for the most pictures a second; 0 unlimited (with vsync: the display's
 /// refresh).
 pub const CHOICES: [u32; 10] = [30, 60, 75, 90, 120, 144, 165, 240, 360, 0];
@@ -69,11 +82,17 @@ pub fn pace(pacer: &Pacer, shortest: Duration) {
         return pacer.pace(min);
     }
     super::gl::set_vsync(true);
-    let refresh = super::window::vblank();
-    let period = match refresh {
+    // the window's display's refreshes: the compositor's (only for the main display) or as
+    // the swaps show them; else its rate alone
+    let refresh = super::window::vblank()
+        .or_else(|| display_pace().then(super::gl::swap_grid).flatten());
+    let every = refresh.map(|(_, every)| every).or_else(|| {
+        super::window::refresh_hz().map(|hz| Duration::from_secs_f64(1.0 / hz))
+    });
+    let period = match every {
         // the fewest refreshes not shorter than the limit's period (a little shorter is fine:
         // 60 fps on a 60.01 Hz display)
-        Some((_, every)) if !every.is_zero() => {
+        Some(every) if !every.is_zero() => {
             every * (min.div_duration_f64(every) - 0.02).ceil().max(1.0) as u32
         }
         _ => min,
