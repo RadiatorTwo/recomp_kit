@@ -294,6 +294,7 @@ fn x87_precision() {
         (1.0 + 2f64.powi(-23), 1.0 - 2f64.powi(-24)),
         (16777215.0, 3.0),
     ];
+    const CWS: [u32; 8] = [0x07f, 0xc7f, 0x47f, 0x87f, 0x27f, 0xe7f, 0x37f, 0xe3f];
     for i in 0..200000 {
         // also floats and their sums: results right on 24-bit numbers
         let mut v = || {
@@ -303,12 +304,12 @@ fn x87_precision() {
                 rng.f64()
             }
         };
-        let (x, y) = if i < edges.len() * 7 {
-            edges[i / 7]
+        let (x, y) = if i < edges.len() * CWS.len() {
+            edges[i / CWS.len()]
         } else {
             (v(), v())
         };
-        let cw = [0x07f, 0xc7f, 0x47f, 0x87f, 0x27f, 0xe7f, 0x37f][i % 7] as u32;
+        let cw = CWS[i % CWS.len()];
         g.call(
             7,
             &[dbl(x)[0], dbl(x)[1], dbl(y)[0], dbl(y)[1], cw, SCRATCH],
@@ -360,6 +361,90 @@ fn x87_precision() {
             same(f as f64, want as f64),
             "fst ({x}) cw {cw:#x}: {f} want {want}"
         );
+    }
+}
+
+/// 53 bits truncating (0xe3f: Ultim@te Race Pro, all the time), and down and up (0x67f,
+/// 0xa7f): the way from the double nearest the result and its error's sign (`chop53` in
+/// lift/x87.rs) against the FPU's rounding (`rt_fpu_round`), also at the doubles' smallest
+/// normal, near overflow, on powers of two and with exact results.
+#[test]
+fn x87_chop53() {
+    use recomp::rt::{FpuOp, rt_fpu_round};
+    let g = Guest::new(&SNIPPETS);
+    let mut rng = Rng(0x0123_4567_89ab_cdef);
+    let m = &g.mem;
+    let tiny = f64::MIN_POSITIVE;
+    let edges = [
+        (1.0, 3.0),
+        (-1.0, 3.0),
+        (2.0, 2f64.powi(-60)),
+        (2.0, -2f64.powi(-60)),
+        (-2.0, 2f64.powi(-60)),
+        (5.0, -5.0),
+        (0.0, -0.0),
+        (-0.0, -0.0),
+        (tiny, 3.0),
+        (tiny * 3.0, 0.75),
+        (tiny, 0.0),
+        (tiny * 1.5, -tiny),
+        (tiny, 1.0 - 2f64.powi(-53)),
+        (f64::MAX, 2.0),
+        (f64::MAX, 1.0 + 2f64.powi(-52)),
+        (f64::MAX, -f64::MAX),
+        (1.0 + 2f64.powi(-52), 1.0 - 2f64.powi(-53)),
+        (16777215.0, 3.0),
+        (f64::INFINITY, 1.0),
+        (2.0, 0.0),
+    ];
+    const CWS: [u32; 3] = [0xe3f, 0x67f, 0xa7f];
+    for i in 0..300000 {
+        let mut v = || {
+            let b = rng.next();
+            match b % 4 {
+                // any double, one near 1, a float's value, a small integer
+                0 => f64::from_bits(b >> 2 | (b & 2) << 62),
+                1 => 1.0 + (b >> 12) as f64 * 2f64.powi(-52) * if b & 2 != 0 { -0.5 } else { 1.0 },
+                2 => (rng.f64() as f32) as f64,
+                _ => ((b >> 8) % 2000) as f64 - 1000.0,
+            }
+        };
+        let (x, y) = if i < edges.len() * CWS.len() {
+            edges[i / CWS.len()]
+        } else {
+            (v(), v())
+        };
+        if x.is_nan() || y.is_nan() {
+            continue;
+        }
+        let cw = CWS[i % CWS.len()];
+        g.call(
+            7,
+            &[dbl(x)[0], dbl(x)[1], dbl(y)[0], dbl(y)[1], cw, SCRATCH],
+        );
+        let got = |k: u32| {
+            f64::from_bits(u64::from_le_bytes(
+                m.slice(SCRATCH + 8 * k, 8).try_into().unwrap(),
+            ))
+        };
+        let ops = [
+            (FpuOp::Add, x, y),
+            (FpuOp::Sub, x, y),
+            (FpuOp::Mul, x, y),
+            (FpuOp::Div, x, y),
+            (FpuOp::Sqrt, x.abs(), 0.0),
+        ];
+        for (k, &(op, a, b)) in ops.iter().enumerate() {
+            let want = rt_fpu_round(op as u32, a, b, cw);
+            assert!(
+                same(got(k as u32), want),
+                "op {k} ({:#x}, {:#x}) cw {cw:#x}: {:#x} want {:#x}",
+                x.to_bits(),
+                y.to_bits(),
+                got(k as u32).to_bits(),
+                want.to_bits()
+            );
+        }
     }
 }
 
@@ -436,7 +521,7 @@ fn x87_store_floats() {
         } else {
             f64::from_bits((f as f64).to_bits() ^ (rng.next() & 0x1fff_ffff))
         };
-        let cw = [0x07f, 0x27f, 0x37f, 0xc7f, 0x47f][(rng.next() % 5) as usize];
+        let cw = [0x07f, 0x27f, 0x37f, 0xc7f, 0x47f, 0xe3f, 0xa7f][(rng.next() % 7) as usize];
         m.wr32(SCRATCH, bits);
         let xb = x.to_bits();
         m.wr32(SCRATCH + 8, xb as u32);

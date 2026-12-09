@@ -341,6 +341,12 @@ struct Glide {
     /// bias (floats)
     batch: Vec<u32>,
     batch_mode: u32,
+    /// the batch's parts with a blending of their own: (vertices before its end, its blending).
+    /// A change of the blending alone does not end the batch (Ultim@te Race Pro switches
+    /// between opaque and translucent ~200 times a picture): the parts are drawn one after the
+    /// other with everything else set once and one upload. The last part's blending is
+    /// `state.blend`.
+    parts: Vec<(usize, (u32, u32))>,
     gamma: f32,
     /// the depth buffer of `color` (its storage follows the target's size)
     depth_rb: glow::Renderbuffer,
@@ -703,6 +709,91 @@ void main() {
     cover_mask = vec4(cover == 2 ? 1.0 : cover == 1 ? a : 0.0, 0.0, 0.0, 1.0);
 }
 "#;
+
+/// The blending `blend` (Glide's factors) in GL with what depends on it in the shader (the
+/// chroma key's soft edge, the glow and the coverage written), for state `s`.
+///
+/// # Safety
+/// A GL call: the program is in use.
+unsafe fn set_blend(
+    gl: &glow::Context,
+    u: &Uniforms,
+    per_buffer_blend: bool,
+    s: &State,
+    blend: (u32, u32),
+) {
+    unsafe {
+        // blending: Glide factors 0 zero, 1 src alpha, 2 src/dst colour, 3 dst alpha, 4 one,
+        // 5 1 - src alpha, 6 1 - src/dst colour, 7 1 - dst alpha
+        let factor = |f: u32, dst: bool| match f {
+            0 => glow::ZERO,
+            1 => glow::SRC_ALPHA,
+            2 => {
+                if dst {
+                    glow::SRC_COLOR
+                } else {
+                    glow::DST_COLOR
+                }
+            }
+            3 => glow::DST_ALPHA,
+            5 => glow::ONE_MINUS_SRC_ALPHA,
+            6 => {
+                if dst {
+                    glow::ONE_MINUS_SRC_COLOR
+                } else {
+                    glow::ONE_MINUS_DST_COLOR
+                }
+            }
+            7 => glow::ONE_MINUS_DST_ALPHA,
+            _ => glow::ONE,
+        };
+        let (src, dst) = (factor(blend.0, false), factor(blend.1, true));
+        let opaque = src == glow::ONE && dst == glow::ZERO;
+        let soft = s.chroma && s.linear;
+        // the soft chroma key edge: 0 cut at half, 1 alpha = cover (blending turned on for
+        // it), 2 alpha *= cover, 3 rgb *= cover (additive). Untextured vertices have a
+        // cover of 1, which leaves them as they are.
+        let edge = if !soft {
+            0
+        } else if opaque {
+            1
+        } else if src == glow::SRC_ALPHA || dst == glow::ONE_MINUS_SRC_ALPHA {
+            2
+        } else if src == glow::ONE && dst == glow::ONE {
+            3
+        } else {
+            0
+        };
+        gl.uniform_1_i32(u.edge.as_ref(), edge);
+        let glowing = !opaque && !s.depth_mask;
+        gl.uniform_1_f32(u.glow.as_ref(), glowing as u8 as f32);
+        // how far it hides what is below (`cover_mask`)
+        let cover = if opaque && edge != 1 {
+            2
+        } else if edge == 1
+            || (src == glow::SRC_ALPHA || src == glow::ONE) && dst == glow::ONE_MINUS_SRC_ALPHA
+        {
+            1
+        } else {
+            0
+        };
+        gl.uniform_1_i32(u.cover.as_ref(), cover);
+        if opaque && edge != 1 {
+            gl.disable(glow::BLEND);
+        } else {
+            gl.enable(glow::BLEND);
+            if edge == 1 {
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            } else {
+                gl.blend_func(src, dst);
+            }
+            if per_buffer_blend {
+                gl.blend_func_draw_buffer(2, glow::ONE, glow::ONE);
+                gl.blend_equation_draw_buffer(2, glow::MAX);
+            }
+        }
+    }
+}
 
 /// LFB pixels drawn over the picture: a rectangle (GL coordinates x0 y0 x1 y1) of a texture,
 /// its transparent texels left out.
@@ -1252,6 +1343,7 @@ impl Glide {
                 },
                 batch: Vec::new(),
                 batch_mode: glow::TRIANGLES,
+                parts: Vec::new(),
                 gamma: 1.0,
                 depth_rb,
                 cull: 0,
@@ -1779,75 +1871,6 @@ impl Glide {
                 (key & 0xff) as f32 / 255.0,
             );
             gl.uniform_1_i32(u.linear_filter.as_ref(), s.linear as i32);
-            // blending: Glide factors 0 zero, 1 src alpha, 2 src/dst colour, 3 dst alpha, 4 one,
-            // 5 1 - src alpha, 6 1 - src/dst colour, 7 1 - dst alpha
-            let factor = |f: u32, dst: bool| match f {
-                0 => glow::ZERO,
-                1 => glow::SRC_ALPHA,
-                2 => {
-                    if dst {
-                        glow::SRC_COLOR
-                    } else {
-                        glow::DST_COLOR
-                    }
-                }
-                3 => glow::DST_ALPHA,
-                5 => glow::ONE_MINUS_SRC_ALPHA,
-                6 => {
-                    if dst {
-                        glow::ONE_MINUS_SRC_COLOR
-                    } else {
-                        glow::ONE_MINUS_DST_COLOR
-                    }
-                }
-                7 => glow::ONE_MINUS_DST_ALPHA,
-                _ => glow::ONE,
-            };
-            let (src, dst) = (factor(s.blend.0, false), factor(s.blend.1, true));
-            let opaque = src == glow::ONE && dst == glow::ZERO;
-            let soft = s.chroma && s.linear;
-            // the soft chroma key edge: 0 cut at half, 1 alpha = cover (blending turned on for
-            // it), 2 alpha *= cover, 3 rgb *= cover (additive). Untextured vertices have a
-            // cover of 1, which leaves them as they are.
-            let edge = if !soft {
-                0
-            } else if opaque {
-                1
-            } else if src == glow::SRC_ALPHA || dst == glow::ONE_MINUS_SRC_ALPHA {
-                2
-            } else if src == glow::ONE && dst == glow::ONE {
-                3
-            } else {
-                0
-            };
-            gl.uniform_1_i32(u.edge.as_ref(), edge);
-            let glowing = !opaque && !s.depth_mask;
-            gl.uniform_1_f32(u.glow.as_ref(), glowing as u8 as f32);
-            // how far it hides what is below (`cover_mask`)
-            let cover = if opaque && edge != 1 {
-                2
-            } else if edge == 1
-                || (src == glow::SRC_ALPHA || src == glow::ONE) && dst == glow::ONE_MINUS_SRC_ALPHA
-            {
-                1
-            } else {
-                0
-            };
-            gl.uniform_1_i32(u.cover.as_ref(), cover);
-            if opaque && edge != 1 {
-                gl.disable(glow::BLEND);
-            } else {
-                gl.enable(glow::BLEND);
-                if edge == 1 {
-                    gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-                } else {
-                    gl.blend_func(src, dst);
-                }
-                if self.per_buffer_blend {
-                    gl.blend_func_draw_buffer(2, glow::ONE, glow::ONE);
-                    gl.blend_equation_draw_buffer(2, glow::MAX);
-                }
-            }
             // the depth buffer: z (1, 3) or w (2, 4); compared values grow towards the viewer
             // for z, and the stored w values too (1 / (w + 1)): Glide's functions on w turn round
             let depth = match s.depth_mode {
@@ -1922,7 +1945,18 @@ impl Glide {
             let bytes =
                 std::slice::from_raw_parts(self.batch.as_ptr() as *const u8, self.batch.len() * 4);
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
-            gl.draw_arrays(self.batch_mode, 0, (self.batch.len() / VERTEX) as i32);
+            let last = (self.batch.len() / VERTEX, s.blend);
+            let (mut from, mut blend) = (0, None);
+            for &(end, b) in self.parts.iter().chain(std::iter::once(&last)) {
+                if end > from {
+                    if blend != Some(b) {
+                        set_blend(gl, u, self.per_buffer_blend, &s, b);
+                        blend = Some(b);
+                    }
+                    gl.draw_arrays(self.batch_mode, from as i32, (end - from) as i32);
+                }
+                from = end;
+            }
             gl.draw_buffers(&[glow::COLOR_ATTACHMENT0]);
             gl.disable(glow::SCISSOR_TEST);
             gl.disable(glow::BLEND);
@@ -1932,14 +1966,24 @@ impl Glide {
             gl.color_mask(true, true, true, true);
         }
         self.batch.clear();
+        self.parts.clear();
     }
 
-    /// Change the state, drawing what was batched with the old one first.
+    /// Change the state, drawing what was batched with the old one first; a change of the
+    /// blending alone starts a part of the batch (`parts`).
     fn set(&mut self, gl: &glow::Context, f: impl FnOnce(&mut State)) {
         let mut s = self.state;
         f(&mut s);
         if s != self.state {
-            self.flush(gl);
+            let blend_only = State {
+                blend: self.state.blend,
+                ..s
+            } == self.state;
+            if blend_only && !self.batch.is_empty() {
+                self.parts.push((self.batch.len() / VERTEX, self.state.blend));
+            } else {
+                self.flush(gl);
+            }
             self.state = s;
         }
     }

@@ -149,6 +149,13 @@ struct Mode {
     near: Value,
     /// what to add before cutting to 24 bits (half a unit to nearest, else 0)
     add: Value,
+    /// 53 or 64 bits truncating (Ultim@te Race Pro's 0xe3f, all the time): the double
+    /// nearest the exact result, one step toward zero when the exact result is nearer zero
+    chop: Value,
+    /// a store to a float (24 bits whatever the precision control) to nearest or truncating
+    store_ok: Value,
+    /// what a store adds before cutting to 24 bits (half a unit to nearest, else 0)
+    store_add: Value,
 }
 
 impl Lifter<'_, '_> {
@@ -182,6 +189,9 @@ impl Lifter<'_, '_> {
             near_or_trunc: self.b.use_var(self.mode_vars[1]),
             add: self.b.use_var(self.mode_vars[2]),
             near: self.b.use_var(self.mode_vars[3]),
+            chop: self.b.use_var(self.mode_vars[4]),
+            store_ok: self.b.use_var(self.mode_vars[5]),
+            store_add: self.b.use_var(self.mode_vars[6]),
         }
     }
 
@@ -196,6 +206,9 @@ impl Lifter<'_, '_> {
             near_or_trunc: self.iconst(I8, 1),
             add: self.iconst(I64, 1 << 28),
             near: self.iconst(I8, 1),
+            chop: self.iconst(I8, 0),
+            store_ok: self.iconst(I8, 1),
+            store_add: self.iconst(I64, 1 << 28),
         }
     }
 
@@ -220,10 +233,18 @@ impl Lifter<'_, '_> {
         let half = self.iconst(I64, 1 << 28);
         let zero = self.iconst(I64, 0);
         let add = self.b.ins().select(near, half, zero);
+        // 53 or 64 bits (precision control 1x), truncating (rounding control 11)
+        let chop = self.b.ins().icmp_imm_u(IntCC::Equal, m, 0xe00);
+        // a store: the rounding control alone
+        let rc = self.b.ins().band_imm_u(cw, 0xc00);
+        let s_near = self.b.ins().icmp_imm_u(IntCC::Equal, rc, 0);
+        let s_trunc = self.b.ins().icmp_imm_u(IntCC::Equal, rc, 0xc00);
+        let store_ok = self.b.ins().bor(s_near, s_trunc);
+        let store_add = self.b.ins().select(s_near, half, zero);
         for (var, v) in self
             .mode_vars
             .into_iter()
-            .zip([usual, near_or_trunc, add, near])
+            .zip([usual, near_or_trunc, add, near, chop, store_ok, store_add])
         {
             self.b.def_var(var, v);
         }
@@ -424,8 +445,9 @@ impl Lifter<'_, '_> {
     }
 
     /// x op y as the FPU rounds it. Doubles to nearest when the control word asks for 53
-    /// or 64 bits to nearest. 24 bits to nearest or truncating (the renderer's 0xc7f) are
-    /// done here too (`round24`); anything else goes to `rt_fpu_round`.
+    /// or 64 bits to nearest. 24 bits to nearest or truncating (the renderer's 0xc7f, `round24`)
+    /// and 53 or 64 bits truncating (0xe3f, `chop53`) are done here too; anything else goes to
+    /// `rt_fpu_round`.
     fn arith(&mut self, op: FpuOp, x: Value, y: Value) -> Value {
         if self.rz.is_some() {
             return self.arith_rz(op, x, y);
@@ -466,8 +488,17 @@ impl Lifter<'_, '_> {
         self.b.set_cold_block(call_blk);
         if self.near24 {
             self.b.ins().jump(slow, &[]);
-        } else {
+        } else if matches!(op, FpuOp::Round) {
             self.b.ins().brif(usual, done, &[fast.into()], slow, &[]);
+        } else {
+            // 53 or 64 bits truncating: before the 24-bit ways
+            let (other, chop_blk) = (self.b.create_block(), self.b.create_block());
+            self.b.ins().brif(usual, done, &[fast.into()], other, &[]);
+            self.b.switch_to_block(other);
+            self.b.ins().brif(md.chop, chop_blk, &[], slow, &[]);
+            self.b.switch_to_block(chop_blk);
+            let (ok, r) = self.chop53(op, x, y, fast);
+            self.b.ins().brif(ok, done, &[r.into()], call_blk, &[]);
         }
         self.b.switch_to_block(slow);
         let between = self.b.create_block();
@@ -492,6 +523,49 @@ impl Lifter<'_, '_> {
         self.b.ins().jump(done, &[r.into()]);
         self.b.switch_to_block(done);
         self.b.block_params(done)[0]
+    }
+
+    /// x op y with 53 bits truncating, from s (the double nearest the exact result): s, or the
+    /// double next to it toward zero when the exact result lies nearer zero than s (the sign of
+    /// s's error against s's own). (done, the result.) Not done: a result not above the
+    /// doubles' smallest normal (the FPU's wider exponent keeps 53 bits below it), infinite or
+    /// NaN, or a zero with an error (left to `rt_fpu_round`). The FPU's arithmetic before the
+    /// SSE's: Ultim@te Race Pro runs under 0xe3f all the time (~10 million calls a second
+    /// went to `rt_fpu_round`, 45 % of a race, 2026-12-09).
+    fn chop53(&mut self, op: FpuOp, x: Value, y: Value, s: Value) -> (Value, Value) {
+        let e = self.error(op, x, y, s);
+        let fzero = self.b.ins().f64const(0.0);
+        let exact = self.b.ins().fcmp(FloatCC::Equal, e, fzero);
+        let bits = self.b.ins().bitcast(I64, mf(), s);
+        let eb = self.b.ins().bitcast(I64, mf(), e);
+        // e against the sign of s: the exact result is nearer zero
+        let signs = self.b.ins().bxor(bits, eb);
+        let nearer = self
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::SignedLessThan, signs, 0);
+        let not_exact = self.b.ins().bnot(exact);
+        let down = self.b.ins().band(nearer, not_exact);
+        let one = self.b.ins().uextend(I64, down);
+        let r = self.b.ins().isub(bits, one);
+        let r = self.b.ins().bitcast(F64, mf(), r);
+        // above the smallest normal (one step below it is a subnormal double) and finite
+        let mag = self.b.ins().band_imm_u(bits, i64::MAX);
+        let from_lo = self.b.ins().iadd_imm_s(mag, -0x0010_0000_0000_0001);
+        let normal = self.b.ins().icmp_imm_u(
+            IntCC::UnsignedLessThan,
+            from_lo,
+            0x7ff0_0000_0000_0000 - 0x0010_0000_0000_0001,
+        );
+        // or an exact zero
+        let zero = self.b.ins().icmp_imm_u(IntCC::Equal, mag, 0);
+        let zero = self.b.ins().band(zero, exact);
+        let fine = self.b.ins().bor(normal, zero);
+        // e NaN (an infinite operand): leave it
+        let e_nan = self.b.ins().fcmp(FloatCC::Unordered, e, e);
+        let ok_e = self.b.ins().bnot(e_nan);
+        let ok = self.b.ins().band(fine, ok_e);
+        (ok, r)
     }
 
     /// Is the double a float's value (normal or zero), stored as a float without rounding?
@@ -666,7 +740,11 @@ impl Lifter<'_, '_> {
         const UNIT: i64 = 1 << 29;
         const HALF: i64 = 1 << 28;
         let bits = self.b.ins().bitcast(I64, mf(), s);
-        let mode = md.near_or_trunc;
+        let (mode, add) = if matches!(op, FpuOp::Round) {
+            (md.store_ok, md.store_add)
+        } else {
+            (md.near_or_trunc, md.add)
+        };
         let low = self.b.ins().band_imm_u(bits, UNIT - 1);
         let off = self.b.ins().icmp_imm_u(IntCC::NotEqual, low, 0);
         let not_mid = self.b.ins().icmp_imm_u(IntCC::NotEqual, low, HALF);
@@ -714,7 +792,7 @@ impl Lifter<'_, '_> {
         let le = mf().with_endianness(Endianness::Little);
         let v = self.b.ins().scalar_to_vector(F64X2, s);
         let v = self.b.ins().bitcast(I64X2, le, v);
-        let add = self.b.ins().scalar_to_vector(I64X2, md.add);
+        let add = self.b.ins().scalar_to_vector(I64X2, add);
         let v = self.b.ins().iadd(v, add);
         let mask = self
             .b
@@ -788,7 +866,9 @@ impl Lifter<'_, '_> {
             .b
             .ins()
             .icmp_imm_u(IntCC::SignedGreaterThanOrEqual, signs, 0);
-        let pcrc = self.b.ins().band_imm_u(cw, 0xf00);
+        // (a store rounds to 24 bits whatever the precision control)
+        let mask = if matches!(op, FpuOp::Round) { 0xc00 } else { 0xf00 };
+        let pcrc = self.b.ins().band_imm_u(cw, mask);
         let trunc = self.b.ins().icmp_imm_u(IntCC::Equal, pcrc, 0xc00);
         let near = self.b.ins().icmp_imm_u(IntCC::Equal, pcrc, 0);
         let low = self.b.ins().band_imm_u(bits, UNIT - 1);

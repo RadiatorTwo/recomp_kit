@@ -265,6 +265,11 @@ In this order:
    a 6-instruction function 31 million times a second: 156 -> 238 fps; `--no-inline`
    turns it off). Several `tween::Statics` each keep a buffer of their own (one shared buffer
    never matched their sizes, and every picture copied the whole range there and back).
+   x87 under 53 or 64 bits truncating (Ultim@te Race Pro's 0xe3f, all the time) is inline
+   too (`chop53`: the nearest double, one step toward zero by the sign of its error; before,
+   every operation called `rt_fpu_round`: 45 % of a race). Glide keeps its batch when only
+   the blending changes and draws it in parts (`Glide::parts`; ~200 opaque/translucent
+   switches a picture had SwapBuffers wait ~1.3 ms for the driver).
    x87 runs now have a version of their own for the usual control words (53/64
    bit, round to nearest, `--no-usual87` turns it off), and flags are only computed
    where they are read (`--flags-all` turns that off). In a cached x87 run TOP is

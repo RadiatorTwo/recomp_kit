@@ -286,7 +286,7 @@ pub struct Lifter<'a, 'f> {
     /// x87 control word (I16, in memory too) and its tests for the arithmetic (`x87::Mode`:
     /// usual, near_or_trunc, add), see `set_fcw`
     fcw: Variable,
-    mode_vars: [Variable; 4],
+    mode_vars: [Variable; 7],
     cfg: TargetFrontendConfig,
     blocks: HashMap<u32, Block>,
     /// blocks that leave the function towards an address
@@ -375,6 +375,9 @@ impl<'a, 'f> Lifter<'a, 'f> {
             b.declare_var(I8),
             b.declare_var(I64),
             b.declare_var(I8),
+            b.declare_var(I8),
+            b.declare_var(I8),
+            b.declare_var(I64),
         ];
         let mut l = Lifter {
             b,
