@@ -36,6 +36,7 @@ pub mod misc;
 pub mod mmio;
 pub mod module;
 pub mod options;
+pub mod pvr;
 pub mod record;
 pub mod sample;
 pub mod savestate;

@@ -175,7 +175,9 @@ name the function).
 
 - 2D menus through DirectDraw (`ddraw.rs`) mostly work right away.
 - 3D: Glide (`glide.rs`, OpenGL) is done. PowerVR SGL (`sgl.rs`: the "SGL Direct" calls
-  `sgl_*`/`sgltri_*`, drawn through our Glide) is there for games that load SGL.DLL
+  `sgl_*`/`sgltri_*`; `pvr.rs` draws them on OpenGL by the board's own rules: hidden
+  surfaces per pixel, translucent passes, its shading, fog and texels) is there for games that
+  load SGL.DLL
   (ultimate_race_rust); both DLLs are offered, the game chooses. Direct3D 7 and 9 are in the sibling ports
   (rustschweine `d3d.rs`, rust_metal `d3d9/`). Bring them into the framework when a game
   needs them.

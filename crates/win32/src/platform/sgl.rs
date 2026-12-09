@@ -1,23 +1,22 @@
-//! PowerVR SGL (sgl.dll of the PCX1/PCX2 boards) drawn through our Glide (`glide.rs`). A game
-//! loads sgl.dll itself and takes its functions with GetProcAddress (`proc_address`); the
-//! DLL is always there, beside glide2x.dll: the game's own menu chooses between them.
+//! PowerVR SGL (sgl.dll of the PCX1/PCX2 boards): the "SGL Direct" part games used, drawn by
+//! our PowerVR renderer (`pvr.rs`, OpenGL). A game loads sgl.dll itself and takes its functions
+//! with GetProcAddress (`proc_address`); the DLL is always there, beside glide2x.dll: the
+//! game's own menu chooses between them.
 //!
-//! Only the "SGL Direct" part games used is here: textures (`sgl_create_texture` from an
-//! intermediate map of 8-bit RGBA, or a map in the board's own form: 16-bit texels in
-//! twiddled order, made earlier by `sgl_preprocess_texture` or kept on disk by a game), and
-//! triangles and quads of D3D-like vertices (`SGLVERTEX`: screen x y, 1/w, colours, u v) with a
-//! context (`SGLCONTEXT`) that says how they are drawn, rendered at `sgltri_render`. The
+//! Textures (`sgl_create_texture` from an intermediate map of 8-bit RGBA, or a map in the
+//! board's own form: 16-bit texels in twiddled order with its mipmaps, made earlier by
+//! `sgl_preprocess_texture` or kept on disk by a game), and triangles and quads of D3D-like
+//! vertices (`SGLVERTEX`: screen x y, 1/w, colours, u v) with a context (`SGLCONTEXT`) that
+//! says how they are drawn, collected for the frame and rendered at `sgltri_render`. The
 //! declarations are those of the SGL sources Imagination published
-//! (github.com/powervr-graphics/PowerVR-Series1, `Source/sgl.h`, header 1.33; MIT).
-//!
-//! The board renders a whole frame at once: hidden surfaces are removed per pixel, whatever
-//! the order. Here the opaque triangles are drawn first with the depth buffer (1/w, Glide's
-//! W-buffer), then the translucent ones in the order they came, tested against it but not
-//! writing it. Textures made from 8-bit texels stay at 8 bits (the board had 16: 555, or 4444
-//! when translucent).
+//! (github.com/powervr-graphics/PowerVR-Series1, `Source/sgl.h`, header 1.33; MIT). Textures
+//! are always the board's 16-bit texels (555, or 4444 when translucent), as it drew them; the
+//! triangles' shading and translucency are worked out as its driver does (`dshade.c`,
+//! `dprocess.h`, `dtex.c`), for the renderer to draw.
 
-use super::{Import, alloc, arg, free, glide, log, mem, thunk};
-use recomp::rt::{Cpu, ESP};
+use super::pvr::{self, Draw, Look, Texels, Vertex};
+use super::{Import, alloc, arg, free, log, mem, thunk};
+use recomp::rt::Cpu;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -30,11 +29,18 @@ const TEXTURE: u32 = 0x2;
 const HIGHLIGHT: u32 = 0x4;
 const GLOBALTRANS: u32 = 0x20;
 const VERTEXTRANS: u32 = 0x200;
+const MIPMAPOFFSET: u32 = 0x400;
 const FACESIND3DFORMAT: u32 = 0x800;
 const DISABLEZBUFFER: u32 = 0x2000;
 const AVERAGECOLOUR: u32 = 0x4000;
 const VERTEXFOG: u32 = 0x8000;
+const NEWPASSPERTRI: u32 = 0x2_0000;
+const OPAQUE: u32 = 0x4_0000;
 const BILINEAR: u32 = 0x8_0000;
+const SELECTTRANSSORT: u32 = 0x800_0000;
+
+/// SGLTRANSSORT: passes sorted by their nearest point
+const MINZ_SORT: u32 = 3;
 
 // sgl_map_types
 const MAP_16BIT_MM: u32 = 1;
@@ -45,61 +51,23 @@ const MAP_TRANS16_MM: u32 = 4;
 const ERR_BAD_PARAMETER: i32 = -252;
 const ERR_BAD_NAME: i32 = -253;
 
-/// Glide's ARGB_8888 (a format of Glide 3 our Glide takes too).
-const FMT_ARGB8888: u32 = 0x12;
-/// TMU memory for each texture name: a 256x256 texture at 4 bytes a texel.
-const TMU_SLOT: u32 = 256 * 256 * 4;
-/// TMU addresses of SGL textures start here (past what Glide games use).
-const TMU_BASE: u32 = 0x1000_0000;
-
-/// A GrVertex: x y z r g b ooz a oow, tmu 0's sow tow oow (floats).
-const GR_VERTEX: u32 = 0x3c;
-
-/// The context's state a batch of triangles is drawn with.
-#[derive(Clone, Copy, PartialEq)]
-struct Look {
-    flags: u32,
-    texture: Option<i32>,
-    fog: Option<u32>,
-    global_alpha: u32,
-    cull: bool,
-}
-
-impl Look {
-    fn translucent(&self, textures: &HashMap<i32, Tex>) -> bool {
-        self.flags & (GLOBALTRANS | VERTEXTRANS) != 0
-            || self.texture.and_then(|n| textures.get(&n)).is_some_and(|t| t.translucent)
-    }
-}
-
-/// A triangle's corners as Glide vertices.
-type Tri = [[u32; 12]; 3];
-
-struct Batch {
-    look: Look,
-    tris: Vec<Tri>,
-}
-
 struct Tex {
-    /// downloaded to Glide yet (only once a screen is open)
+    /// given to the renderer yet
     loaded: bool,
     translucent: bool,
-    size: u32,
-    /// the texels, rgba with alpha 255 opaque (empty: a texture without texels yet)
-    rgba: Vec<u8>,
+    /// the texels (empty: a texture without texels yet)
+    texels: Texels,
 }
 
 struct Sgl {
     textures: HashMap<i32, Tex>,
-    batches: Vec<Batch>,
+    /// the frame's corners and passes so far
+    vertices: Vec<Vertex>,
+    draws: Vec<Draw>,
+    /// MINZ_SORT chosen at sgltri_startofframe
+    sort: bool,
     /// the device's screen, while there is one
     screen: Option<(u32, u32)>,
-    /// guest scratch: three GrVertex, a GrTexInfo
-    scratch: u32,
-    background: [f32; 3],
-    /// the 8-bit texels of the maps sgl_preprocess_texture made, by their 16-bit texels
-    /// (`processed_key`)
-    originals: HashMap<u64, Vec<u8>>,
 }
 
 static SGL: Mutex<Option<Sgl>> = Mutex::new(None);
@@ -108,29 +76,12 @@ fn with<R>(f: impl FnOnce(&mut Sgl) -> R) -> R {
     let mut g = SGL.lock().unwrap_or_else(|e| e.into_inner());
     let s = g.get_or_insert_with(|| Sgl {
         textures: HashMap::new(),
-        batches: Vec::new(),
+        vertices: Vec::new(),
+        draws: Vec::new(),
+        sort: false,
         screen: None,
-        scratch: alloc(4 * GR_VERTEX + 0x20),
-        background: [0.0; 3],
-        originals: HashMap::new(),
     });
     f(s)
-}
-
-/// Call one of our Glide functions with `args` on the guest stack, below the caller's.
-fn gr(c: &mut Cpu, name: &str, args: &[u32]) -> u32 {
-    let f = glide::function(name).unwrap_or_else(|| panic!("glide has no {name}"));
-    let esp = c.r[ESP];
-    let sp = (esp - 0x100 - 4 * args.len() as u32) & !15;
-    let m = mem();
-    m.wr32(sp, 0);
-    for (k, &a) in args.iter().enumerate() {
-        m.wr32(sp + 4 + 4 * k as u32, a);
-    }
-    c.r[ESP] = sp;
-    let r = f(c);
-    c.r[ESP] = esp;
-    r
 }
 
 fn f32_at(a: u32) -> f32 {
@@ -151,39 +102,29 @@ fn get_versions(_: &mut Cpu) -> u32 {
 }
 
 /// sgl_create_screen_device(device, width, height, colour type, double buffer): the device's
-/// name (>= 0), the screen through Glide.
+/// name (>= 0).
 fn create_screen_device(c: &mut Cpu) -> u32 {
     let (w, h) = (arg(c, 1), arg(c, 2));
-    let res = match (w, h) {
-        (320, 200) => 0,
-        (320, 240) => 1,
-        (512, 384) => 3,
-        (640, 400) => 6,
-        (800, 600) => 8,
-        (1024, 768) => 0xc,
-        _ => 7,
-    };
     log!("sgl: sgl_create_screen_device {w}x{h}");
-    // grSstWinOpen(hwnd, res, refresh, ARGB, upper left, 2 buffers, 1 aux)
-    if gr(c, "grSstWinOpen", &[0, res, 0, 0, 0, 2, 1]) == 0 {
+    if w == 0 || h == 0 {
         return (-244i32) as u32; // sgl_err_bad_device
     }
+    pvr::open(w, h);
     with(|s| {
         s.screen = Some((w, h));
-        // the textures go to the new screen's TMU memory when next drawn with
-        for t in s.textures.values_mut() {
-            t.loaded = false;
-        }
+        s.vertices.clear();
+        s.draws.clear();
     });
     0
 }
 
-fn delete_device(c: &mut Cpu) -> u32 {
+fn delete_device(_: &mut Cpu) -> u32 {
     with(|s| {
         s.screen = None;
-        s.batches.clear();
+        s.vertices.clear();
+        s.draws.clear();
     });
-    gr(c, "grSstWinClose", &[]);
+    pvr::close();
     0
 }
 
@@ -290,14 +231,15 @@ fn texel16(p: &[u8], translucent: bool) -> u16 {
     }
 }
 
-fn rgba_of_texel16(v: u16, translucent: bool) -> [u8; 4] {
+/// A 16-bit texel as the board's TSP expands it (`texas.c`): r g b (5 bits << 3, or 4 << 4)
+/// and the translucency << 4 (0 opaque; 555 texels have none).
+fn board_texel(v: u16, translucent: bool) -> [u8; 4] {
     let v = v as u32;
     if translucent {
-        let e4 = |x: u32| (x * 17) as u8;
-        [e4(v >> 8 & 15), e4(v >> 4 & 15), e4(v & 15), 255 - e4(v >> 12)]
+        [v >> 8 & 15, v >> 4 & 15, v & 15, v >> 12].map(|x| (x << 4) as u8)
     } else {
-        let e5 = |x: u32| (x << 3 | x >> 2) as u8;
-        [e5(v >> 10 & 31), e5(v >> 5 & 31), e5(v & 31), 255]
+        let [r, g, b] = [v >> 10 & 31, v >> 5 & 31, v & 31].map(|x| (x << 3) as u8);
+        [r, g, b, 0]
     }
 }
 
@@ -341,7 +283,7 @@ fn encode(rgba: &[u8], ty: u32, size: u32) -> Vec<u8> {
     }
 }
 
-/// A preprocessed map's top level as rgba (its texels from `data`).
+/// A preprocessed map's level `dim` as the board draws it (`board_texel`).
 fn decode(data: &[u8], ty: u32, dim: u32) -> Vec<u8> {
     let trans = translucent_map(ty);
     let base = level_offset(ty, dim);
@@ -349,25 +291,15 @@ fn decode(data: &[u8], ty: u32, dim: u32) -> Vec<u8> {
     for y in 0..dim {
         for x in 0..dim {
             let at = 2 * (base + twiddle(x, y)) as usize;
-            out.extend(rgba_of_texel16(u16::from_le_bytes([data[at], data[at + 1]]), trans));
+            out.extend(board_texel(u16::from_le_bytes([data[at], data[at + 1]]), trans));
         }
     }
     out
 }
 
-/// A preprocessed map's top level: its id ("PT", type, size), its texels.
-fn processed_key(ty: u32, dim: u32, data: &[u8]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (ty, dim).hash(&mut h);
-    let base = 2 * level_offset(ty, dim) as usize;
-    data[base..base + (2 * dim * dim) as usize].hash(&mut h);
-    h.finish()
-}
-
 /// sgl_preprocess_texture(type, size, mipmaps, dither, IMAP *src, filtered[], IMAP *out): the
 /// texture as the board keeps it (a game may store that, Ultim@te Race keeps copies); its size
-/// in bytes. The texels at 8 bits are remembered by the 16-bit ones, for sgl_create_texture.
+/// in bytes.
 fn preprocess_texture(c: &mut Cpu) -> u32 {
     let (ty, size, src, out) = (arg(c, 0), arg(c, 1), arg(c, 4), arg(c, 6));
     let map = read_map(src);
@@ -380,13 +312,6 @@ fn preprocess_texture(c: &mut Cpu) -> u32 {
     let dim = map_size(size);
     let rgba = imap_rgba(&map, dim);
     let data = encode(&rgba, ty, size);
-    let key = processed_key(ty, dim, &data);
-    with(|s| {
-        if s.originals.len() > 2048 {
-            s.originals.clear();
-        }
-        s.originals.insert(key, rgba);
-    });
     let p = alloc(data.len() as u32);
     let m = mem();
     m.slice(p, data.len()).copy_from_slice(&data);
@@ -426,36 +351,41 @@ fn free_pixels(c: &mut Cpu) -> u32 {
 /// was made with takes that mipmap), or NULL (texels later).
 fn create_texture(c: &mut Cpu) -> u32 {
     let (ty, size, map) = (arg(c, 0), arg(c, 1), arg(c, 4));
-    let (ty, dim, rgba) = if map == 0 {
-        (ty, map_size(size), Vec::new())
+    // the map in the board's form: given so, or made from the IMAP as the driver does
+    let made = if map == 0 {
+        None
     } else {
         let mp = read_map(map);
         if mp.id == *b"IMAP" {
-            let dim = map_size(size);
-            (ty, dim, imap_rgba(&mp, dim))
+            let ty = if ty > MAP_TRANS16_MM || ty == MAP_8BIT { 0 } else { ty };
+            let size = size.min(3);
+            Some((ty, size, encode(&imap_rgba(&mp, map_size(size)), ty, size)))
         } else {
             let (pty, psize) = (mp.id[2] as u32, mp.id[3] as u32);
             if mp.id[..2] != *b"PT" || pty > MAP_TRANS16_MM || pty == MAP_8BIT || psize > 3 {
                 log!("sgl: sgl_create_texture: map {:?} not done", mp.id);
                 return ERR_BAD_PARAMETER as u32;
             }
-            let dim = map_size(psize);
             let data = mem().slice(mp.pixels, processed_bytes(pty, psize) as usize).to_vec();
-            let key = processed_key(pty, dim, &data);
-            let rgba = with(|s| s.originals.get(&key).cloned())
-                .unwrap_or_else(|| decode(&data, pty, dim));
-            (pty, dim, rgba)
+            Some((pty, psize, data))
+        }
+    };
+    let (ty, dim, levels) = match made {
+        None => (ty, map_size(size), Vec::new()),
+        Some((ty, size, data)) => {
+            let dim = map_size(size);
+            // every level the map has
+            let n = if mipmapped(ty) { dim.trailing_zeros() + 1 } else { 1 };
+            (ty, dim, (0..n).map(|k| decode(&data, ty, dim >> k)).collect())
         }
     };
     let tex = Tex {
         loaded: false,
         translucent: translucent_map(ty),
-        size: dim,
-        rgba,
+        texels: Texels { size: dim, levels },
     };
     with(|s| {
-        // the lowest free name, as the driver's name table gives (and the same TMU memory:
-        // a texture made again unchanged is not uploaded again)
+        // the lowest free name, as the driver's name table gives
         let name = (1..).find(|n| !s.textures.contains_key(n)).unwrap_or(1);
         s.textures.insert(name, tex);
         name as u32
@@ -467,128 +397,242 @@ fn delete_texture(c: &mut Cpu) -> u32 {
     if with(|s| s.textures.remove(&name)).is_none() {
         return ERR_BAD_NAME as u32;
     }
+    pvr::delete_texture(name);
     0
-}
-
-/// Glide's TMU address for a texture name.
-fn tmu_address(name: i32) -> u32 {
-    TMU_BASE + name as u32 * TMU_SLOT
-}
-
-/// Glide's LOD of a square texture's side.
-fn lod(size: u32) -> u32 {
-    8 - size.trailing_zeros().min(8)
-}
-
-/// The texture into Glide's TMU memory, if it is not there yet; its GrTexInfo at `info`.
-fn load_texture(c: &mut Cpu, name: i32, info: u32) -> bool {
-    let Some((size, rgba)) = with(|s| {
-        let t = s.textures.get_mut(&name)?;
-        if t.rgba.is_empty() {
-            return None;
-        }
-        let todo = (!t.loaded).then(|| t.rgba.clone());
-        t.loaded = true;
-        Some((t.size, todo))
-    }) else {
-        return false;
-    };
-    let m = mem();
-    // GrTexInfo: smallLod, largeLod, aspect 1x1, format, data
-    let l = lod(size);
-    m.wr32(info, l);
-    m.wr32(info + 4, l);
-    m.wr32(info + 8, 3);
-    m.wr32(info + 12, FMT_ARGB8888);
-    if let Some(rgba) = rgba {
-        // ARGB_8888: B G R A in memory
-        let p = alloc(rgba.len() as u32);
-        let dst = m.slice(p, rgba.len());
-        for (d, s) in dst.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
-            d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
-        }
-        m.wr32(info + 16, p);
-        // grTexDownloadMipMap(tmu 0, address, both levels, info)
-        gr(c, "grTexDownloadMipMap", &[0, tmu_address(name), 3, info]);
-        free(p);
-    }
-    m.wr32(info + 16, 0);
-    true
 }
 
 // ---- triangles ----------------------------------------------------------------------------------
 
-/// SGLCONTEXT (144 bytes): the fields drawing depends on.
-fn read_look(p: u32) -> Look {
+/// SGLCONTEXT (144 bytes): how the triangles of a call are drawn.
+fn read_look(p: u32, textures: &HashMap<i32, Tex>) -> Look {
     let m = mem();
     let flags = m.rd32(p + 24);
     let name = m.rd32(p + 28) as i32;
-    let fog = (m.rd32(p) != 0 || flags & VERTEXFOG != 0).then(|| {
-        let ch = |o: u32| (f32_at(p + o).clamp(0.0, 1.0) * 255.0).round() as u32;
-        ch(4) << 16 | ch(8) << 8 | ch(12)
-    });
+    let texture = (flags & TEXTURE != 0 && name > 0 && textures.contains_key(&name)).then_some(name);
+    let tex_translucent = texture.and_then(|n| textures.get(&n)).is_some_and(|t| t.translucent);
+    // the board's fog colour: (sgl_uint32)(f * 255)
+    let fog_colour = [4, 8, 12].map(|o| (f32_at(p + o).clamp(0.0, 1.0) * 255.0) as u8);
+    let global_trans = flags & GLOBALTRANS != 0 && m.rd32(p + 96) < 0xf0;
     Look {
-        flags,
-        texture: (flags & TEXTURE != 0 && name > 0).then_some(name),
-        fog,
-        global_alpha: m.rd32(p + 96) & 0xff,
+        texture,
+        vertex_fog: flags & VERTEXFOG != 0,
+        fog: (m.rd32(p) != 0).then(|| m.rd32(p + 16)),
+        fog_colour,
+        bilinear: flags & BILINEAR != 0,
+        mip_offset: if flags & MIPMAPOFFSET != 0 { m.rd32(p + 100) as i32 } else { 0 },
         cull: m.rd32(p + 20) != 0,
+        depth_test: flags & DISABLEZBUFFER == 0,
+        translucent: flags & OPAQUE == 0
+            && (flags & VERTEXTRANS != 0 || global_trans || tex_translucent),
     }
 }
 
-/// An SGLVERTEX (x y z 1/w colour specular u/w v/w; u and v as they are when the context's
-/// bDoUVTimesInvW is set) as a GrVertex.
-fn gr_vertex(v: u32, look: &Look, uv_times_invw: bool, flat: Option<u32>) -> [u32; 12] {
+/// An SGLVERTEX: x y z 1/w colour specular u v (D3DCOLOR: 0xAARRGGBB).
+#[derive(Clone, Copy)]
+struct SglVertex {
+    x: f32,
+    y: f32,
+    inv_w: f32,
+    colour: u32,
+    specular: u32,
+    /// u/w v/w
+    uw: f32,
+    vw: f32,
+}
+
+fn sgl_vertex(v: u32, uv_times_invw: bool) -> SglVertex {
     let m = mem();
     let inv_w = f32_at(v + 12);
-    let colour = flat.unwrap_or(m.rd32(v + 16));
-    let spec = m.rd32(v + 20);
-    let ch = |sh: u32| ((colour >> sh) & 0xff) as f32;
-    // the alpha: the vertex's when it is translucent; with vertex fog the fog's share
-    // (specular alpha 255: none), which Glide takes from the iterated alpha
-    let alpha = if look.flags & VERTEXFOG != 0 && look.flags & VERTEXTRANS == 0 {
-        255.0 - (spec >> 24) as f32
-    } else {
-        ch(24)
-    };
-    let (mut u, mut t) = (f32_at(v + 24), f32_at(v + 28));
+    let (mut uw, mut vw) = (f32_at(v + 24), f32_at(v + 28));
+    // bDoUVTimesInvW: u and v given as they are
     if uv_times_invw {
-        u *= inv_w;
-        t *= inv_w;
+        uw *= inv_w;
+        vw *= inv_w;
     }
-    // Glide's s and t go 0..256 over the texture
-    let st = |x: f32| (x * 256.0).to_bits();
-    [
-        m.rd32(v),
-        m.rd32(v + 4),
-        0,
-        ch(16).to_bits(),
-        ch(8).to_bits(),
-        ch(0).to_bits(),
-        (inv_w * 65535.0).min(65535.0).to_bits(),
-        alpha.to_bits(),
-        inv_w.to_bits(),
-        st(u),
-        st(t),
-        inv_w.to_bits(),
-    ]
+    SglVertex {
+        x: f32_at(v),
+        y: f32_at(v + 4),
+        inv_w,
+        colour: m.rd32(v + 16),
+        specular: m.rd32(v + 20),
+        uw,
+        vw,
+    }
 }
 
-/// The faces of a sgltri_triangles / sgltri_quads call (`corners` 3 or 4) as triangles.
+fn rgb(c: u32) -> [u32; 3] {
+    [c >> 16 & 0xff, c >> 8 & 0xff, c & 0xff]
+}
+
+/// Smooth shading as the driver packs it (`dshade.c` PackTSPSmoothGetI): the triangle's hue
+/// (5 bits a channel: the corners' sums scaled so the largest is full) and each corner's
+/// intensity (its r + g + b, scaled back by as much).
+fn smooth_shading(c: [u32; 3]) -> ([u8; 3], [f32; 3]) {
+    let v = c.map(rgb);
+    let total = |k: usize| v[0][k] + v[1][k] + v[2][k];
+    let (rt, gt, bt) = (total(0), total(1), total(2));
+    let largest = rt.max(gt).max(bt);
+    if largest == 0 {
+        return ([0; 3], [0.0; 3]);
+    }
+    let scale = ((256.0f32 * 255.0) / largest as f32) as u32;
+    let hue = [
+        ((scale * rt) >> 1 & 0x1f << 10) >> 10,
+        ((scale * gt) >> 6 & 0x1f << 5) >> 5,
+        (scale * bt) >> 11,
+    ]
+    .map(|h| h.min(31) as u8);
+    let intensity_scale = largest as f32 * (1.0 / 255.0) / (rt + gt + bt) as f32;
+    let intensity = v.map(|c| (c[0] + c[1] + c[2]) as f32 * intensity_scale);
+    (hue, intensity)
+}
+
+/// A triangle's translucency (0 opaque..15) from its context and corners (`dtri.c`,
+/// `dprocess.h`): the context's (SGLTT_GLOBALTRANS), or the corners' alpha (SGLTT_VERTEXTRANS:
+/// the three averaged when smooth shaded, else the first's), times the context's.
+fn translucency(flags: u32, global: u32, alpha: [u32; 3]) -> f32 {
+    let with_global = flags & GLOBALTRANS != 0 && global < 0xf0;
+    let nibble = if flags & VERTEXTRANS != 0 {
+        let by85 = (85 * global) >> 7;
+        match (flags & GOURAUD != 0, with_global) {
+            (true, false) => ((alpha[0] + alpha[1] + alpha[2]) * 170) >> 13 & 0xf,
+            (true, true) => ((alpha[0] + alpha[1] + alpha[2]) * by85) >> 13 & 0xf,
+            (false, false) => alpha[0] >> 4,
+            (false, true) => (alpha[0] * 3 * by85) >> 13 & 0xf,
+        }
+    } else if with_global {
+        global >> 4
+    } else {
+        return 0.0;
+    };
+    (15 - nibble) as f32
+}
+
+/// The value at (x, y) of the plane through three corners' values (screen space).
+fn plane(p: [(f32, f32, f32); 3], x: f32, y: f32) -> f32 {
+    let [(x0, y0, v0), (x1, y1, v1), (x2, y2, v2)] = p;
+    let det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+    if det.abs() < 1e-12 {
+        return v0;
+    }
+    let a = ((v1 - v0) * (y2 - y0) - (v2 - v0) * (y1 - y0)) / det;
+    let b = ((x1 - x0) * (v2 - v0) - (x2 - x0) * (v1 - v0)) / det;
+    v0 + a * (x - x0) + b * (y - y0)
+}
+
+/// A face's corners (3 or 4) as the renderer's triangles. The driver works a face out from
+/// its first three corners: the shading's hue and planes, the translucency; a quad's fourth
+/// corner lies on those planes.
+fn face(sv: &[SglVertex], flags: u32, global: u32, out: &mut Vec<Vertex>) {
+    let first3 = [sv[0], sv[1], sv[2]];
+    let smooth = flags & GOURAUD != 0;
+    let (shade, intensity) = if smooth {
+        let (hue, i) = smooth_shading(first3.map(|v| v.colour));
+        ([hue[0], hue[1], hue[2], 1], i)
+    } else {
+        // flat: the first corner's colour, or the face's average
+        let c = if flags & AVERAGECOLOUR != 0 {
+            let n = sv.len() as u32;
+            let sum = sv.iter().fold([0u32; 3], |a, v| {
+                let c = rgb(v.colour);
+                [a[0] + c[0], a[1] + c[1], a[2] + c[2]]
+            });
+            sum.map(|s| s / n)
+        } else {
+            rgb(sv[0].colour)
+        };
+        ([c[0] as u8, c[1] as u8, c[2] as u8, 0], [0.0; 3])
+    };
+    let trans = translucency(flags, global, first3.map(|v| v.colour >> 24));
+    // the highlight: the first corner's specular colour, 5 bits
+    let highlight = if flags & HIGHLIGHT != 0 {
+        let [r, g, b] = rgb(sv[0].specular).map(|c| (c >> 3) as u8);
+        [r, g, b, 0]
+    } else {
+        [0; 4]
+    };
+    // vertex fog: the fog texture's texel each corner indexes (15 - specular alpha >> 4); flat
+    // shaded faces take the first corner's
+    let fog_texel = |v: &SglVertex| 15.0 - (v.specular >> 28) as f32;
+    let fog: [f32; 3] = if flags & VERTEXFOG == 0 {
+        [15.0; 3]
+    } else if smooth {
+        first3.map(|v| fog_texel(&v))
+    } else {
+        [fog_texel(&sv[0]); 3]
+    };
+    let corner = |k: usize| -> Vertex {
+        let v = sv[k];
+        let (i, f) = if k < 3 {
+            (intensity[k], fog[k])
+        } else {
+            // on the planes of the first three
+            let pi = [0, 1, 2].map(|j| (sv[j].x, sv[j].y, intensity[j]));
+            let pf = [0, 1, 2].map(|j| (sv[j].x, sv[j].y, fog[j] * sv[j].inv_w));
+            (plane(pi, v.x, v.y), plane(pf, v.x, v.y) / v.inv_w.max(1e-30))
+        };
+        Vertex {
+            x: v.x,
+            y: v.y,
+            uw: v.uw,
+            vw: v.vw,
+            inv_w: v.inv_w,
+            intensity: i,
+            fog: f,
+            trans,
+            shade,
+            highlight,
+        }
+    };
+    let g: Vec<Vertex> = (0..sv.len()).map(corner).collect();
+    for k in 1..sv.len() - 1 {
+        out.extend([g[0], g[k], g[k + 1]]);
+    }
+}
+
+/// Whether no two of a few triangles overlap on the screen (touching edges allowed): then
+/// each covers its pixels alone. Separating axes: the triangles' edge normals, measured from
+/// the edge's first end in doubles (exact for floats: a shared edge's ends both at 0).
+fn disjoint(tris: &[Vertex]) -> bool {
+    const MOST: usize = 8;
+    let n = tris.len() / 3;
+    if n > MOST {
+        return false;
+    }
+    let tri = |k: usize| [0, 1, 2].map(|j| (tris[3 * k + j].x as f64, tris[3 * k + j].y as f64));
+    let apart = |a: [(f64, f64); 3], b: [(f64, f64); 3]| {
+        [a, b].iter().any(|t| {
+            (0..3).any(|e| {
+                let (p, q) = (t[e], t[(e + 1) % 3]);
+                let axis = (q.1 - p.1, p.0 - q.0);
+                let span = |u: &[(f64, f64); 3]| {
+                    u.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| {
+                        let d = (v.0 - p.0) * axis.0 + (v.1 - p.1) * axis.1;
+                        (lo.min(d), hi.max(d))
+                    })
+                };
+                let ((a0, a1), (b0, b1)) = (span(&a), span(&b));
+                a1 <= b0 || b1 <= a0
+            })
+        })
+    };
+    (0..n).all(|i| (i + 1..n).all(|j| apart(tri(i), tri(j))))
+}
+
+/// The faces of a sgltri_triangles / sgltri_quads call (`corners` 3 or 4): one pass of the
+/// frame (one for each triangle with SGLTT_NEWPASSPERTRI when translucent).
 fn add_faces(c: &Cpu, corners: u32) {
     let (ctx, n, faces, verts) = (arg(c, 0), arg(c, 1) as i32, arg(c, 2), arg(c, 3));
     if n <= 0 || ctx == 0 || faces == 0 || verts == 0 {
         return;
     }
     let m = mem();
-    let look = read_look(ctx);
-    if look.flags & HIGHLIGHT != 0 {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| log!("warn: sgl: specular highlights (SGLTT_HIGHLIGHT) are not drawn"));
-    }
+    let look = with(|s| read_look(ctx, &s.textures));
+    let flags = m.rd32(ctx + 24);
+    let global = m.rd32(ctx + 96);
     let uv_times_invw = m.rd32(ctx + 68) != 0;
     // D3D faces: three u16 indices and flags (triangles only)
-    let d3d = corners == 3 && look.flags & FACESIND3DFORMAT != 0;
+    let d3d = corners == 3 && flags & FACESIND3DFORMAT != 0;
     let index = |f: u32, k: u32| {
         if d3d {
             m.rd16(faces + 8 * f + 2 * k) as u32
@@ -596,36 +640,32 @@ fn add_faces(c: &Cpu, corners: u32) {
             m.rd32(faces + 4 * (corners * f + k))
         }
     };
-    let mut tris = Vec::with_capacity(n as usize * (corners as usize - 2));
+    let mut tris = Vec::with_capacity(3 * n as usize * (corners as usize - 2));
     for f in 0..n as u32 {
-        let idx: Vec<u32> = (0..corners).map(|k| index(f, k)).collect();
-        let vaddr = |i: u32| verts + 32 * i;
-        // flat shading: the first corner's colour, or the face's average
-        let flat = (look.flags & GOURAUD == 0).then(|| {
-            if look.flags & AVERAGECOLOUR != 0 {
-                let mut sum = [0u32; 4];
-                for &i in &idx {
-                    let v = m.rd32(vaddr(i) + 16);
-                    for (k, s) in sum.iter_mut().enumerate() {
-                        *s += v >> (8 * k) & 0xff;
-                    }
-                }
-                (0..4).fold(0, |a, k| a | (sum[k] / corners) << (8 * k))
-            } else {
-                m.rd32(vaddr(idx[0]) + 16)
-            }
-        });
-        let g: Vec<[u32; 12]> = idx
-            .iter()
-            .map(|&i| gr_vertex(vaddr(i), &look, uv_times_invw, flat))
+        let sv: Vec<SglVertex> = (0..corners)
+            .map(|k| sgl_vertex(verts + 32 * index(f, k), uv_times_invw))
             .collect();
-        for k in 1..corners as usize - 1 {
-            tris.push([g[0], g[k], g[k + 1]]);
-        }
+        face(&sv, flags, global, &mut tris);
     }
-    with(|s| match s.batches.last_mut() {
-        Some(b) if b.look == look => b.tris.extend(tris),
-        _ => s.batches.push(Batch { look, tris }),
+    let per_tri = look.translucent && flags & NEWPASSPERTRI != 0;
+    let simple = look.translucent && !per_tri && disjoint(&tris);
+    with(|s| {
+        let first = s.vertices.len();
+        s.vertices.extend(tris);
+        let end = s.vertices.len();
+        if per_tri {
+            for at in (first..end).step_by(3) {
+                s.draws.push(Draw { look, first: at, count: 3, simple: true });
+            }
+            return;
+        }
+        match s.draws.last_mut() {
+            // opaque calls alike drawn as one
+            Some(d) if !look.translucent && d.look == look && d.first + d.count == first => {
+                d.count += end - first;
+            }
+            _ => s.draws.push(Draw { look, first, count: end - first, simple }),
+        }
     });
 }
 
@@ -639,117 +679,66 @@ fn quads(c: &mut Cpu) -> u32 {
     0
 }
 
-/// sgltri_startofframe(context): a new frame.
-fn start_of_frame(_: &mut Cpu) -> u32 {
-    with(|s| s.batches.clear());
+/// sgltri_startofframe(context): a new frame (the translucent sort is read here).
+fn start_of_frame(c: &mut Cpu) -> u32 {
+    let ctx = arg(c, 0);
+    let m = mem();
+    let sort = ctx != 0 && m.rd32(ctx + 24) & SELECTTRANSSORT != 0 && m.rd32(ctx + 124) == MINZ_SORT;
+    with(|s| {
+        s.vertices.clear();
+        s.draws.clear();
+        s.sort = sort;
+    });
     0
-}
-
-/// Glide's state for a batch: combine units, blending, depth, fog, texture.
-fn set_look(c: &mut Cpu, look: &Look, translucent: bool, info: u32) {
-    let textured = look.texture.is_some_and(|n| load_texture(c, n, info));
-    if textured {
-        let name = look.texture.unwrap_or(0);
-        // grTexSource(tmu 0, address, both levels, info)
-        gr(c, "grTexSource", &[0, tmu_address(name), 3, info]);
-        let linear = look.flags & BILINEAR != 0;
-        gr(c, "grTexFilterMode", &[0, linear as u32, linear as u32]);
-        gr(c, "grTexClampMode", &[0, 0, 0]);
-    }
-    // colour: texture times the iterated colour, or the iterated colour (function, factor,
-    // local, other, invert)
-    if textured {
-        gr(c, "grColorCombine", &[3, 1, 0, 1, 0]);
-    } else {
-        gr(c, "grColorCombine", &[1, 0, 0, 2, 0]);
-    }
-    // alpha: the vertex's (VERTEXTRANS) or the context's (GLOBALTRANS, constant), times the
-    // texture's
-    let vertex_alpha = look.flags & VERTEXTRANS != 0;
-    let k = if look.flags & GLOBALTRANS != 0 { look.global_alpha } else { 255 };
-    gr(c, "grConstantColorValue", &[k << 24]);
-    let local = if vertex_alpha { 0 } else { 1 };
-    if textured {
-        gr(c, "grAlphaCombine", &[3, 1, local, 1, 0]);
-    } else {
-        gr(c, "grAlphaCombine", &[1, 0, local, 2, 0]);
-    }
-    if translucent {
-        // src alpha, one minus src alpha
-        gr(c, "grAlphaBlendFunction", &[1, 5, 1, 5]);
-    } else {
-        gr(c, "grAlphaBlendFunction", &[4, 0, 4, 0]);
-    }
-    // the depth buffer: 1/w, nearer wins
-    let z = look.flags & DISABLEZBUFFER == 0;
-    gr(c, "grDepthBufferMode", &[2]);
-    gr(c, "grDepthBufferFunction", &[if z { 3 } else { 7 }]);
-    gr(c, "grDepthMask", &[(z && !translucent) as u32]);
-    gr(c, "grCullMode", &[0]);
-    // vertex fog: the iterated alpha is the fog's share (`gr_vertex`)
-    match look.fog {
-        Some(colour) if look.flags & VERTEXFOG != 0 && !vertex_alpha => {
-            gr(c, "grFogColorValue", &[colour | 0xff00_0000]);
-            gr(c, "grFogMode", &[1]);
-        }
-        _ => {
-            gr(c, "grFogMode", &[0]);
-        }
-    }
 }
 
 /// sgltri_render(context): the frame's triangles drawn and shown.
 fn render(c: &mut Cpu) -> u32 {
     let ctx = arg(c, 0);
-    let (batches, scratch, open) = with(|s| {
-        if ctx != 0 {
-            s.background = [40, 44, 48].map(|o| f32_at(ctx + o).clamp(0.0, 1.0));
-        }
-        (std::mem::take(&mut s.batches), s.scratch, s.screen.is_some())
-    });
-    if !open {
-        return 0;
-    }
-    let bg = with(|s| s.background).map(|v| (v * 255.0).round() as u32);
-    let m = mem();
-    gr(c, "grChromakeyMode", &[0]);
-    gr(c, "grAlphaTestFunction", &[7]);
-    gr(c, "grColorMask", &[1, 0]);
-    gr(c, "grDepthBufferMode", &[2]);
-    gr(c, "grDepthMask", &[1]);
-    // grBufferClear(colour ARGB, alpha, depth: the farthest)
-    gr(c, "grBufferClear", &[0xff00_0000 | bg[0] << 16 | bg[1] << 8 | bg[2], 0, 0xffff]);
-    let info = scratch + 3 * GR_VERTEX;
-    let translucent: Vec<bool> = with(|s| {
-        batches.iter().map(|b| b.look.translucent(&s.textures)).collect()
-    });
-    // opaque first, then the translucent ones in their order
-    for pass in [false, true] {
-        for (b, _) in batches.iter().zip(&translucent).filter(|(_, t)| **t == pass) {
-            set_look(c, &b.look, pass, info);
-            for tri in &b.tris {
-                for (k, v) in tri.iter().enumerate() {
-                    let a = scratch + GR_VERTEX * k as u32;
-                    for (i, &w) in v.iter().enumerate() {
-                        m.wr32(a + 4 * i as u32, w);
-                    }
-                }
-                if b.look.cull && back_facing(tri) {
-                    continue;
-                }
-                gr(c, "grDrawTriangle", &[scratch, scratch + GR_VERTEX, scratch + 2 * GR_VERTEX]);
+    let background = if ctx != 0 {
+        [40, 44, 48].map(|o| f32_at(ctx + o).clamp(0.0, 1.0))
+    } else {
+        [0.0; 3]
+    };
+    let taken = with(|s| {
+        let screen = s.screen?;
+        // textures new or changed since the last frame to the renderer
+        let todo: Vec<i32> = s
+            .textures
+            .iter()
+            .filter(|(_, t)| !t.loaded && !t.texels.levels.is_empty())
+            .map(|(&n, _)| n)
+            .collect();
+        for n in todo {
+            if let Some(t) = s.textures.get_mut(&n) {
+                pvr::upload_texture(n, &t.texels);
+                t.loaded = true;
             }
         }
+        let frame = pvr::Frame {
+            background,
+            vertices: std::mem::take(&mut s.vertices),
+            draws: std::mem::take(&mut s.draws),
+            sort: s.sort,
+        };
+        Some((screen, frame))
+    });
+    if let Some((screen, frame)) = taken {
+        pvr::render(screen, &frame);
+        // the buffers again for the next frame
+        with(|s| {
+            let (mut v, mut d) = (frame.vertices, frame.draws);
+            v.clear();
+            d.clear();
+            if s.vertices.is_empty() {
+                s.vertices = v;
+            }
+            if s.draws.is_empty() {
+                s.draws = d;
+            }
+        });
     }
-    gr(c, "grBufferSwap", &[1]);
     0
-}
-
-/// Whether a triangle faces away (clockwise on the screen, y down, is the front).
-fn back_facing(t: &Tri) -> bool {
-    let p = |v: &[u32; 12]| (f32::from_bits(v[0]), f32::from_bits(v[1]));
-    let (a, b, c) = (p(&t[0]), p(&t[1]), p(&t[2]));
-    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) < 0.0
 }
 
 // ---- the DLL ------------------------------------------------------------------------------------
@@ -785,6 +774,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disjoint_triangles() {
+        let tris = |c: &[(f32, f32)]| -> Vec<Vertex> {
+            c.iter()
+                .map(|&(x, y)| Vertex {
+                    x,
+                    y,
+                    ..Default::default()
+                })
+                .collect()
+        };
+        // a quad as two triangles (from the game's training track): the shared edge's ends
+        // project a rounding apart unless measured from the edge
+        let quad = [(0.0, 89.62), (87.03, 200.32), (87.28, 126.85)];
+        let other = [(0.0, 89.62), (87.28, 126.85), (0.0, 86.97)];
+        assert!(disjoint(&tris(&[quad, other].concat())));
+        // overlapping
+        let over = [(10.0, 100.0), (80.0, 150.0), (60.0, 110.0)];
+        assert!(!disjoint(&tris(&[quad, over].concat())));
+        // one triangle, and apart
+        assert!(disjoint(&tris(&quad)));
+        let far = [(300.0, 10.0), (310.0, 10.0), (300.0, 20.0)];
+        assert!(disjoint(&tris(&[quad, other, far].concat())));
+    }
+
+    #[test]
     fn twiddled_order() {
         // x on the odd bits, y on the even ones
         assert_eq!(twiddle(1, 0), 2);
@@ -796,9 +810,10 @@ mod tests {
     #[test]
     fn texels_round_trip() {
         let px = [0xf8, 0x80, 0x08, 255];
-        assert_eq!(rgba_of_texel16(texel16(&px, false), false), [0xff, 0x84, 0x08, 255]);
+        assert_eq!(board_texel(texel16(&px, false), false), [0xf8, 0x80, 0x08, 0]);
         let tp = [0xf0, 0x80, 0x10, 0x11];
-        assert_eq!(rgba_of_texel16(texel16(&tp, true), true), [0xff, 0x88, 0x11, 0x11]);
+        // alpha 0x11 of 255: translucency 15 - 1
+        assert_eq!(board_texel(texel16(&tp, true), true), [0xf0, 0x80, 0x10, 0xe0]);
     }
 
     #[test]
@@ -809,11 +824,7 @@ mod tests {
         let rgba: Vec<u8> = (0..32 * 32).flat_map(|k| [k as u8, (k >> 2) as u8, 7, 255]).collect();
         let data = encode(&rgba, MAP_16BIT_MM, 0);
         let back = decode(&data, MAP_16BIT_MM, 32);
-        assert_eq!(back[4 * 33..4 * 33 + 3], rgba_of_texel16(texel16(&rgba[4 * 33..], false), false)[..3]);
+        assert_eq!(back[4 * 33..4 * 33 + 3], board_texel(texel16(&rgba[4 * 33..], false), false)[..3]);
     }
 
-    #[test]
-    fn lods() {
-        assert_eq!([256, 128, 64, 32].map(lod), [0, 1, 2, 3]);
-    }
 }
