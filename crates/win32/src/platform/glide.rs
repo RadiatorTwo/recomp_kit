@@ -173,6 +173,8 @@ struct Texture {
     pal_stamp: u64,
     /// drawn at most once on each pixel (`State::once`)
     once: bool,
+    /// the average colour of `staged` (`texture_average`), once asked for
+    average: Option<[f32; 3]>,
 }
 
 /// Layers of the texture array at first: TMU memory holds 64 textures of 256x256 at 8 bits.
@@ -1076,6 +1078,7 @@ fn stage(t: &mut Texture, r0: u32, r1: u32, px: &[u8]) {
         alpha[2 * k..2 * k + 2].copy_from_slice(&if covered { [p[3], 0] } else { [0, p[3]] });
     }
     t.pending = Some(t.pending.map_or((r0, r1), |(a, b)| (a.min(r0), b.max(r1))));
+    t.average = None;
 }
 
 /// Whether a texture format reads the palette.
@@ -2546,6 +2549,7 @@ impl Glide {
                         pending: None,
                         pal_stamp: 0,
                         once: false,
+                        average: None,
                     },
                 );
                 layer
@@ -3325,6 +3329,62 @@ pub fn draw_image(rect: [f32; 4], size: (u32, u32), rgba: &[u8], (r0, r1): (i32,
         let w = g.res.0 as i32;
         g.draw_image(gl, rect, size, rgba, [-4 * w, r0, 5 * w, r1], true);
     });
+}
+
+/// Triangles of a port's own (GrVertex at guest addresses, three each), drawn as grDrawTriangle
+/// draws them: with the state the game set.
+pub fn draw_triangles(verts: &[u32]) {
+    with(|g, gl| {
+        for t in verts.chunks_exact(3) {
+            g.add(gl, glow::TRIANGLES, t);
+        }
+    });
+}
+
+/// Triangles of a port's own (GrVertex at guest addresses, three each) in their iterated
+/// colour, blended over the picture by their iterated alpha: no texture, no chroma key, no
+/// alpha test, depth tested as the game set it but not written (drawn over triangles of the
+/// same depth, they show where those did). The game's state is put back after them.
+pub fn draw_blended(verts: &[u32]) {
+    with(|g, gl| {
+        let (cc, ac, tex, test, zero) = (g.cc, g.ac, g.tex, g.alpha_test, g.tex_alpha_zero);
+        let state = g.state;
+        g.set(gl, |s| {
+            s.blend = (1, 5);
+            s.chroma = false;
+            s.depth_mask = false;
+        });
+        // colour and alpha: LOCAL, NONE, LOCAL_ITERATED, OTHER_ITERATED
+        (g.cc, g.ac) = ([1, 0, 0, 0, 0], [1, 0, 0, 0, 0]);
+        (g.tex, g.alpha_test, g.tex_alpha_zero) = (None, (7, 0), false);
+        for t in verts.chunks_exact(3) {
+            g.add(gl, glow::TRIANGLES, t);
+        }
+        (g.cc, g.ac, g.tex, g.alpha_test, g.tex_alpha_zero) = (cc, ac, tex, test, zero);
+        g.set(gl, |s| *s = state);
+    });
+}
+
+/// The average colour (rgb 0..1) of the texture drawn with now (grTexSource), of its top
+/// level as last downloaded; keyed texels left out.
+pub fn texture_average() -> Option<[f32; 3]> {
+    with(|g, _| {
+        let t = g.textures.get_mut(&g.tex?)?;
+        if t.average.is_none() {
+            // premultiplied by the coverage: rgb * cover, cover
+            let px = t.staged.get(..(t.w * t.h * 4) as usize)?;
+            let mut sum = [0u64; 4];
+            for p in px.chunks_exact(4) {
+                for k in 0..4 {
+                    sum[k] += p[k] as u64;
+                }
+            }
+            t.average =
+                (sum[3] > 0).then(|| std::array::from_fn(|k| sum[k] as f32 / sum[3] as f32));
+        }
+        t.average
+    })
+    .flatten()
 }
 
 /// How often the frame was made anew (a new size or aspect): it starts black, so what a game

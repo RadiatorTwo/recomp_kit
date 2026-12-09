@@ -696,6 +696,15 @@ glide draws a glow mask beside the picture. A primitive that is blended and writ
 Check first that this holds for your game: leave out exactly these primitives in a test
 (`flush`) and look at what goes missing. In Recoil only the effects went, sky and sand stayed.
 
+Geometry of your own in the game's picture (rust_pod_gold's sky to the horizon, `sky.rs`):
+write GrVertex records into guest memory (`alloc`) and draw them from a hook, where the game
+draws what they belong to. `glide::draw_triangles` draws them with the state the game set (its
+texture, combine units, depth test). `glide::draw_blended` lays their iterated colour over what
+is drawn, blended by their iterated alpha: no texture, depth tested as the game set it but not
+written, so it shows exactly where triangles of the same depth did (a fade, a haze). With
+bloom on it counts as a glow (blended, no depth written). `glide::texture_average()` gives the
+bound texture's average colour (cached until it is downloaded again).
+
 Gaps in the level (a face the level lacks, cracks between polygons) show the clear colour.
 `glide::fill_holes()` once a view is drawn (before the HUD, the view's clip window still set)
 gives pixels no primitive covered the colour around them (`fill.rs`, pull-push over mipmaps).
