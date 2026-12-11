@@ -19,6 +19,7 @@ use iced_x86::{ConditionCode, FlowControl, Instruction, MemorySize, Mnemonic, Op
 use std::collections::HashMap;
 use std::mem::offset_of;
 
+mod mmx;
 mod x87;
 
 /// Whether the x87 registers are cached in Cranelift values (off: every access goes to
@@ -93,6 +94,9 @@ fn plain(i: &Instruction) -> bool {
     ) || is_setcc(i)
         || is_cmovcc(i)
         || x87::is_x87(i.mnemonic())
+        // MMX registers are not the cached x87 ones
+        || mmx::is_mmx(i.mnemonic())
+        || matches!(i.mnemonic(), Movd | Movq | Movntq | Emms)
 }
 
 /// x87 arithmetic in a straight run that makes it worth a version of its own (`versions`).
@@ -157,8 +161,9 @@ pub fn unsupported(i: &Instruction) -> Option<String> {
         | Into | Emms | In | Out => true,
         // port input without rep (the gameport)
         Insb | Insw | Insd => !(i.has_rep_prefix() || i.has_repe_prefix() || i.has_repne_prefix()),
-        Movd | Movq => (0..i.op_count())
-            .all(|k| i.op_kind(k) != OpKind::Register || !i.op_register(k).is_xmm()),
+        // xmm operands are refused above
+        Movd | Movq | Movntq => true,
+        _ if mmx::is_mmx(m) => true,
         Bswap => i.op0_register().is_gpr32(),
         // far pointers: the offset only (flat segments; Watcom's printf, %n)
         Les | Lds => i.op0_register().is_gpr32(),
@@ -1814,8 +1819,9 @@ impl<'a, 'f> Lifter<'a, 'f> {
                 let sp = self.b.ins().iadd_imm_s(sp, -(i.immediate16() as i64));
                 self.set_reg(4, sp);
             }
-            Movd | Movq => self.mmx_move(i),
+            Movd | Movq | Movntq => self.mmx_move(i),
             Emms => {} // MMX and x87 registers are kept apart
+            _ if mmx::is_mmx(m) => self.mmx(i),
             // hardware ports: the game polls the gameport (0x201); nothing is connected
             In => {
                 let v = self.iconst(
@@ -1879,7 +1885,7 @@ impl<'a, 'f> Lifter<'a, 'f> {
         false
     }
 
-    /// movd/movq between MMX registers (`Cpu::mm`), general registers and memory.
+    /// movd/movq/movntq between MMX registers (`Cpu::mm`), general registers and memory.
     fn mmx_move(&mut self, i: &Instruction) {
         let n = if i.mnemonic() == Mnemonic::Movd { 4 } else { 8 };
         let mm =

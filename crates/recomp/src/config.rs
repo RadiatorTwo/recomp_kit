@@ -29,16 +29,16 @@ pub fn env_on(name: &str) -> bool {
     env(name).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
-static CPUID_MMX: AtomicBool = AtomicBool::new(false);
+static CPUID_MMX: AtomicBool = AtomicBool::new(true);
 
-/// Whether CPUID reports MMX (edx bit 23). Off by default: only movd/movq are lifted, and
-/// programs that see MMX take paths that need the rest. Future Cop sets it on (its own
-/// behaviour since the start).
+/// Whether CPUID reports MMX (edx bit 23). On by default: all of MMX is lifted (`lift/mmx.rs`),
+/// and games and their libraries take their faster MMX paths. Off only to measure the
+/// difference (A/B), never to keep a game on its plain path.
 pub fn set_cpuid_mmx(on: bool) {
     CPUID_MMX.store(on, Ordering::Relaxed);
 }
 
-/// Does CPUID report MMX?
+/// Does CPUID report MMX? `--no-mmx` turns it off for an A/B measurement.
 pub fn cpuid_mmx() -> bool {
-    CPUID_MMX.load(Ordering::Relaxed)
+    CPUID_MMX.load(Ordering::Relaxed) && env("NO_MMX").is_none()
 }

@@ -36,7 +36,18 @@ EXE's function list belongs in the game's repository, not here).
   - visual glitches (sorting, z-fighting, flicker) are fixed whether or not the original has
     them: do not spend time proving it does, never offer it as a reason to leave one. Two
     things reported are two issues unless the user says otherwise.
-- Speed before modern effects (GUIDE 8a, then 11).
+- Speed before modern effects (GUIDE 8a, then 11). Rules for speed work:
+  1. **Our machine is not the reference.** The reference is a machine with 25 % of ours. These
+     games are ancient: a reasonably modern machine must run them at 250+ fps without drops.
+     So on ours: about 1000 fps, and the worst frame times count, not the average.
+  2. **Faster code with the same result replaces the old code.** If game code (or ours) can be
+     swapped for something really faster that gives the same result, it is swapped (measured
+     A/B, identical by a check switch, GUIDE 8a point 4). Not "may", "is".
+  3. **CPU features the game asks for are used, never a fallback to x87.** Old games ask CPUID
+     for MMX, SSE and so on because those paths are faster. Reporting "no MMX/SSE" so the game
+     takes its x87 or plain integer path is wrong: lift the instructions and report the
+     feature. Where the lifter cannot yet, that is a gap to close (PLAN.md), not a choice.
+     Before any speed work on a game: `rtools simd` on its EXE and DLLs.
 - **No environment variables, ever** (also not for Claude's own scripted tests). They stay set
   until deleted by hand and every shell writes them differently. Temporary things (file
   paths, screenshots, scripted input, debug and comparison switches) are command-line
@@ -73,6 +84,9 @@ EXE's function list belongs in the game's repository, not here).
   - `discover.rs` the code: functions from a list (`Program::build`) plus extra entries;
     `find_functions(code, seeds)` without a list; jump tables end decoding (`table_bytes`).
   - `lift.rs`, `lift/x87.rs` x86 -> Cranelift IR; `unsupported()` checks an instruction.
+    `lift/mmx.rs`: all of MMX plus SSE's integer instructions on MMX registers, as host SSE
+    (an MMX register is the low half of a vector); `tests/mmx.rs` checks every one against
+    the host CPU. CPUID reports MMX by default (`--no-mmx` for an A/B measurement).
     x87 registers are cached in Cranelift values along straight runs (`x87::Cache`, written
     back at `Lifter::joins` and before non-plain instructions; `X87_CACHE` off for tests);
     24-bit rounding inline (`round24_between`, `round24`); straight runs under 0xc7f lifted
@@ -119,7 +133,8 @@ EXE's function list belongs in the game's repository, not here).
   the saves (`backups/` next to it), Play; `launcher.cfg`. Its look is the game's
   (`launcher::Look`, plain egui by default; template `launcher/src/look.rs`). GUIDE 8g. Not
   in the template's workspace (its launcher is a workspace of its own); explicit version.
-- `crates/tools`: `rtools` (imports, missing, dis, at, smc, dialogs, iso, movie, vermap).
+- `crates/tools`: `rtools` (imports, missing, simd (MMX/SSE/3DNow! instructions by feature, and
+  the CPUID calls: which faster paths a game or DLL has), dis, at, smc, dialogs, iso, movie, vermap).
 - `examples/fcop_plain`: Future Cop with only its `Identity`, patch table and function list
   (lib.rs; `launcher/` its launcher in the plain look)
   (read at run time from `--functions`, default ../future_rust_cop/data/functions.json): the

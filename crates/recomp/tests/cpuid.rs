@@ -1,6 +1,6 @@
-//! CPUID: MMX (edx bit 23) only when the game asks for it (`config::set_cpuid_mmx`), as only
-//! movd/movq are lifted; the vendor string and features in the right registers. Its own
-//! test binary: the setting is global. Needs no game files.
+//! CPUID: MMX (edx bit 23) by default, off only when turned off (`config::set_cpuid_mmx`);
+//! the vendor string and features in the right registers. Its own test binary: the setting
+//! is global. Needs no game files.
 
 mod common;
 
@@ -36,14 +36,14 @@ fn mmx_bit() {
     assert_eq!(cpu.r[EAX], 1);
     assert_eq!(g.mem.slice(SCRATCH, 12), b"GenuineIntel");
     let cpu = g.call(0, &[]);
-    assert_eq!(cpu.r[EAX], 0x543, "a Pentium");
+    assert_eq!(cpu.r[EAX], 0x543, "a Pentium MMX");
     assert_eq!((cpu.r[EBX], cpu.r[ECX]), (0, 0));
     assert_eq!(
-        cpu.r[EDX], 0x0000_8111,
-        "FPU, TSC, CX8, CMOV, no MMX by default"
+        cpu.r[EDX], 0x0080_8111,
+        "FPU, TSC, CX8, CMOV, MMX by default"
     );
-    recomp::config::set_cpuid_mmx(true);
-    assert_eq!(g.call(0, &[]).r[EDX], 0x0080_8111, "with MMX");
     recomp::config::set_cpuid_mmx(false);
-    assert_eq!(g.call(0, &[]).r[EDX], 0x0000_8111);
+    assert_eq!(g.call(0, &[]).r[EDX], 0x0000_8111, "MMX turned off");
+    recomp::config::set_cpuid_mmx(true);
+    assert_eq!(g.call(0, &[]).r[EDX], 0x0080_8111);
 }

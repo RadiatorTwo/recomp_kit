@@ -108,8 +108,17 @@ White. Most apply to any game of that time. Add new ones here.
 
 ## CPU
 
-- CPUID: report family 5/6 and no MMX unless the lifter does all of MMX (it does only
-  movd/movq). Libraries (Bink, QMixer, D3DX) take their plain paths then.
+- CPUID: report family 5 and MMX (a Pentium MMX). At first the kit lifted only movd/movq
+  and hid MMX, so every game and library (Bink, Smacker, Miles, QMixer, D3DX) ran its plain
+  x87 or integer path while the speed work went into making that x87 path faster. Wrong
+  order: the faster paths the game asks for come first (GUIDE 8a, rule 3). All of MMX is
+  lifted now (`lift/mmx.rs`). SSE is not yet: report it once its float instructions, mxcsr
+  and fxsave are lifted. Look with `rtools simd` (Recoil: 410 MMX instructions in 10
+  functions; Bink 323, Smacker 175).
+- MMX on the host: an MMX register is the low half of a 128-bit vector; shifts by the lane
+  width or more clear the lanes (psra: fill with the sign), where the host's vector shifts
+  take the count modulo the width; pmaddwd is Cranelift's `iadd_pairwise` of the widened
+  products (lowered to one pmaddwd); packs and unpacks work on [dst, src] in one vector.
 - Keep AC and ID through pushfd/popfd: the CPUID presence test flips ID.
 - `in` from the gameport reads 0xff (nothing connected); `out` does nothing.
 

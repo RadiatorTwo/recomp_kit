@@ -228,6 +228,24 @@ Fast first, then pretty. Effects (SSAO, shadows, lights, bloom) each cost 10 to 
 frame rate, and whatever was slow before does not get faster with them. That way Nuclear
 Strike went from about 175 to about 790 fps without effects (mission 1). The goal was 500.
 
+**Rules for speed work:**
+
+1. **Your machine is not the reference.** Aim for a machine with a quarter of a current
+   high-end machine's speed. These games are ancient: a reasonably modern machine must run
+   them at 250+ fps without drops. On a high-end development machine that means about
+   1000 fps, and the worst frame times count, not the average (`--stats` shows the graph).
+2. **Faster code with the same result replaces the old code.** When game code, or the kit's
+   own code, can be swapped for something that is really faster (measured A/B) and gives the
+   same result (checked by a switch running both, point 4), it is swapped.
+3. **Use the CPU features the game asks for; never force it back to x87.** Games of the time
+   ask CPUID for MMX, SSE (3DNow!) because those paths are faster than their x87 or plain
+   integer paths. Hiding a feature so the game takes the slow path is wrong: lift the
+   instructions and report the feature. Where the lifter cannot do them yet (see LESSONS,
+   CPU), that is a gap to close, not a setting to keep. Start every speed job with
+   `rtools simd <exe>` (and on its DLLs: Bink, Smacker, Miles have MMX paths): it lists the
+   vector instructions by the feature they need and where the game asks CPUID. MMX is lifted
+   and reported by default; `--no-mmx` turns it off for an A/B measurement.
+
 **Rule: with these old games the GPU is never the limit.** Their scenes have a few thousand
 triangles, and any GPU of today draws them in a fraction of a millisecond. If the frame rate is
 low, the cause is on the CPU side: translated game code, your own Rust code per call, too many

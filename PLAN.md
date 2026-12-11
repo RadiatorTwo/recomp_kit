@@ -201,6 +201,11 @@
 0. Move the permanent switches (window size, renderer, present thread, filter, MSAA) into the
    settings menu; they are command-line arguments now (from rust_drive_4, 2026-12-06), not
    environment variables any more.
+0. SIMD instead of x87 (GUIDE 8a, rule 3). MMX: done (2026-12-11, `lift/mmx.rs`, every
+   instruction checked against the host CPU, reported by default). Open: SSE (float `*ps`/
+   `*ss`, mxcsr, fxsave/fxrstor, prefetch, sfence; then CPUID bit 25), 3DNow! if a game has
+   it; carry `lift/mmx.rs` into the ports that have MMX code (`rtools simd`: Recoil, and
+   Bink/Smacker/Miles in Expendable and Motorhead) and measure A/B with `--no-mmx`.
 
 Grow the kit for future games, one piece at a time, with tests:
 

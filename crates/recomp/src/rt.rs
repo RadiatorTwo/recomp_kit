@@ -428,8 +428,8 @@ pub extern "C" fn rt_trap(cpu: *mut Cpu, addr: u32, kind: u32) {
 
 pub extern "C" fn rt_cpuid(cpu: *mut Cpu) {
     let c = unsafe { &mut *cpu };
-    // a plain Pentium with FPU, TSC, CX8 and CMOV; MMX (bit 23) only if the game wants it
-    // (`config::set_cpuid_mmx`): only movd/movq are lifted
+    // a Pentium MMX with FPU, TSC, CX8 and CMOV; MMX (bit 23) unless turned off for a
+    // measurement (`config::set_cpuid_mmx`)
     let mmx = if crate::config::cpuid_mmx() {
         0x0080_0000
     } else {
