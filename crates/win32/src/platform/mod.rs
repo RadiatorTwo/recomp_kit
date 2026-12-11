@@ -1014,8 +1014,16 @@ fn report_fault(kind: &str, a: usize, pc: usize) {
         // the guest instruction itself, when the compiler kept the places (`--sample`)
         let insn =
             recomp::jit::guest_at(pc).map_or(String::new(), |g| format!(", instruction {g:#x}"));
+        // a fault in our own code (a hook) is no recompiled function's, whatever lies below it
+        #[cfg(windows)]
+        let host = format!(
+            ", host code {}",
+            sample::module_of(pc, &mut std::collections::HashMap::new())
+        );
+        #[cfg(not(windows))]
+        let host = format!(", host code {pc:#x}");
         log!(
-            "fatal: guest memory {kind} at {:#x} in the function at {}{insn} (last import call returned to {:#x})",
+            "fatal: guest memory {kind} at {:#x} in the function at {}{insn} (last import call returned to {:#x}{host})",
             a - base,
             func.map_or("?".into(), recomp::image::named),
             LAST_CALL.load(std::sync::atomic::Ordering::Relaxed)

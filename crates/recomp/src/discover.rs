@@ -594,6 +594,13 @@ fn plausible(code: &mut Code, t: u32, seen: &(HashSet<u32>, HashSet<u32>)) -> bo
     if !usual_start {
         return false;
     }
+    // a function's address points past the filler in front of it, never at it (POD's MMX
+    // build: a word in DGROUP, 0x440003, at `lea eax,[eax]` and zeros, took the place of the
+    // real code around it; `mov edi,edi` is MSVC's hot-patch start)
+    let hot_patch = first.mnemonic() == Mov && first.op0_register() == Register::EDI;
+    if is_padding(&first) && first.mnemonic() != Nop && !hot_patch {
+        return false;
+    }
     let f = Func::new(code, t, s.va, s.va + s.vsize, String::new());
     f.ins
         .iter()

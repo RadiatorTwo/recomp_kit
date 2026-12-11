@@ -239,7 +239,7 @@ fn function_of(starts: &[(usize, u32)], g: u32) -> String {
 /// The host module an address is in, with the offset in 4 KB pages for our own (".exe+page").
 /// Looked up per 64 KB (`known`).
 #[cfg(windows)]
-fn module_of(a: usize, known: &mut HashMap<usize, Option<(usize, String)>>) -> String {
+pub(super) fn module_of(a: usize, known: &mut HashMap<usize, Option<(usize, String)>>) -> String {
     use windows_sys::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         GetModuleFileNameW, GetModuleHandleExW,

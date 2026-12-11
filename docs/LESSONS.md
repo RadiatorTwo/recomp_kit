@@ -410,6 +410,11 @@ White. Most apply to any game of that time. Add new ones here.
   picture looked like a camera pointing at the ground. `Smc::find` takes x87 stores (fst,
   fstp, fist, fistp) too. A placeholder like 0x77665544 or 0x12345678 in an operand is the
   sign: `rtools smc` must list it.
+- A function's address points past the filler in front of it, never at it: a word in POD's
+  MMX build's DGROUP (0x440003) pointed at `lea eax,[eax]` and zeros, was taken as a function
+  and pushed out the real code around it ("call to unknown address" 0x43fb30). A candidate
+  found as a number may not start with Watcom's filler (`plausible`; `mov edi,edi` stays,
+  MSVC's hot-patch start).
 
 ## Game logic and frame rate
 
@@ -779,6 +784,18 @@ From future_rust_cop's port (2026-11-24; the kit does not run there yet):
   similarity) and takes pairs found by hand (`--pairs`, arrays with a length). Data addresses
   from its votes can be a field off: check each one a hook uses. Enable hooks per version
   only after checking the function there (`ver::name`).
+- Two builds of one game from one compiler (POD's 3dfx build and its MMX build, 85% of the
+  instructions equal): their import thunks (`jmp [slot]`) were in another order, and with the
+  slots masked out they all looked the same, so the runs put a reference thunk on another
+  function's (a hook's grDepthBufferFunction became grSstScreenHeight; the HUD crashed in
+  Glide). `vermap` now keys an instruction through a slot by the import's name and pairs the
+  thunks by it. `vermap --check <file>` lists how each address a port uses maps (the sources
+  without their comments): code on a matched instruction, data with one delta, or only by
+  the run around it. A function only our discovery made (a jump table's case) can be code
+  inside a function in the other build: hook functions at their real starts.
+- A fault in a hook is not the game's: the fault report names the host code too (`host code
+  game.exe+0x...`, look it up in the .pdb), else it blames whatever compiled function lies
+  below that address.
 - A game may write into a folder its own setup made empty (Motorhead's HiScores after a race):
   our setup copies files, so empty folders are missing. `CreateFileA` makes a missing folder
   inside the game folder when it writes (`kernel32::inside`), and logs every file opened for
