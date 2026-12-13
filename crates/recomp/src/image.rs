@@ -144,17 +144,29 @@ impl Image {
         if let Some(r) = &self.relocs {
             return r.clone();
         }
-        // images built in memory (tests) may have no headers
-        let word = |o: usize| self.data.get(o..o + 4).map(|_| le32(&self.data, o));
+        // images built in memory (tests) may have no headers: their first bytes are code, and
+        // a "directory" read from them could lie anywhere (x87_cache overflowed on one)
+        let word = |o: usize| {
+            self.data
+                .get(o..o.checked_add(4)?)
+                .map(|_| le32(&self.data, o))
+        };
         let Some((rva, size)) = word(0x3c).and_then(|pe| {
             let pe = pe as usize;
-            Some((word(pe + 24 + 136)?, word(pe + 24 + 140)?))
+            (self.data.get(..2)? == b"MZ" && word(pe)? == 0x4550)
+                .then_some((word(pe + 24 + 136)?, word(pe + 24 + 140)?))
         }) else {
             return Vec::new();
         };
+        let (Some(start), Some(end)) = (
+            self.base.checked_add(rva),
+            self.base.checked_add(rva).and_then(|s| s.checked_add(size)),
+        ) else {
+            return Vec::new();
+        };
         let mut at = Vec::new();
-        let mut b = self.base + rva;
-        while rva != 0 && b < self.base + rva + size {
+        let mut b = start;
+        while rva != 0 && b < end {
             let (page, len) = (self.u32(b), self.u32(b + 4));
             if len < 8 {
                 break;
@@ -164,10 +176,13 @@ impl Image {
                     .read(b + k, 2)
                     .map_or(0, |e| u16::from_le_bytes([e[0], e[1]]));
                 if e >> 12 == 3 {
-                    at.push(self.base + page + (e & 0xfff) as u32);
+                    at.push(self.base.wrapping_add(page) + (e & 0xfff) as u32);
                 }
             }
-            b += len;
+            let Some(next) = b.checked_add(len) else {
+                break;
+            };
+            b = next;
         }
         at
     }
