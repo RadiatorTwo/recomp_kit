@@ -92,8 +92,10 @@ impl LogicClock {
                 Some((start, n)) => start + frame * (n + 1) as u32,
             }
         };
-        // unpaced (to measure): up to 64 pictures a logic frame, else 16
-        let most = if period.is_zero() { 64 } else { 16 };
+        // up to 64 pictures a logic frame (the time due ends them first). (Paced it was 16: a
+        // 30 Hz game at 480 Hz with pictures of 2 ms has room for 16.7, the 17th was left out
+        // and the logic frame's start had 7 ms without a picture: Pandemonium!.)
+        let most = 64;
         let period = if period.is_zero() { frame / 4 } else { period };
         for _ in 0..most {
             if pacer.next_shown() >= due {
