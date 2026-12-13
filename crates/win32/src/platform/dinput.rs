@@ -22,6 +22,7 @@ use gilrs::{Axis, Button, Gilrs};
 use recomp::rt::Cpu;
 use std::cell::RefCell;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const DI_OK: u32 = 0;
 const E_NOTIMPL: u32 = 0x8000_4001;
@@ -65,6 +66,11 @@ fn trace() -> bool {
             .ok_or(())
             .is_ok_and(|v| v != "0")
     })
+}
+
+/// `<PREFIX>_PAD_LOG=1`: the pads and the game's use of them (and a port's force feedback) logged.
+pub fn pad_log_on() -> bool {
+    trace()
 }
 
 macro_rules! pad_log {
@@ -618,8 +624,9 @@ fn menu_pad(pads: &[Entry], owner: &mut Option<Option<usize>>, extra: u32) -> Pa
 
 // ---- vibration --------------------------------------------------------------------------------
 
-/// What each player's motors should do: weak (small, high), strong (big, deep), 0...255.
-static RUMBLE: Mutex<[(u8, u8); 2]> = Mutex::new([(0, 0); 2]);
+/// What each player's motors should do: weak (small, high), strong (big, deep), 0...255, and
+/// until when (None: until `rumble` is called again).
+static RUMBLE: Mutex<[(u8, u8, Option<Instant>); 2]> = Mutex::new([(0, 0, None); 2]);
 
 /// Vibration per player, on by default (the port's menu, `options::vibration`).
 pub static VIBRATION: [Setting; 2] = [
@@ -632,13 +639,25 @@ pub static VIBRATION: [Setting; 2] = [
 /// another version of the game vibrates). Sent to the pad at the next read.
 pub fn rumble(player: usize, weak: u8, strong: u8) {
     if let Some(r) = RUMBLE.lock().unwrap().get_mut(player) {
-        *r = (weak, strong);
+        *r = (weak, strong, None);
+    }
+}
+
+/// As `rumble`, but only for `hold`: a port that sets it every frame of a race stops the motors
+/// by no longer calling it (the race paused, ended, the settings menu open).
+pub fn rumble_for(player: usize, weak: u8, strong: u8, hold: Duration) {
+    if let Some(r) = RUMBLE.lock().unwrap().get_mut(player) {
+        *r = (weak, strong, Some(Instant::now() + hold));
     }
 }
 
 /// Each pad's motors: the strongest of the players that read it.
 fn send_rumble(pads: &[Entry]) {
-    let wanted = *RUMBLE.lock().unwrap();
+    let now = Instant::now();
+    let wanted = RUMBLE.lock().unwrap().map(|(w, s, until)| match until {
+        Some(t) if t <= now => (0, 0),
+        _ => (w, s),
+    });
     for (k, e) in pads.iter().enumerate() {
         let (weak, strong) = (0..2u32)
             .filter(|&p| VIBRATION[p as usize].get() && connected(pads, p).contains(&k))
