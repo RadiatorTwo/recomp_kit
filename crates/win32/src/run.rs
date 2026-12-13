@@ -62,6 +62,8 @@ pub fn run(g: &'static dyn Game) -> ! {
     // takes the base as a constant when it is at rt::FIXED_BASE
     platform::reserve_memory();
     output();
+    // RDTSC is the guest's clock too: it stands still while the settings menu is open
+    recomp::rt::set_rdtsc_clock(platform::kernel32::guest_ns);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = g.command(&args) {
         std::process::exit(code);

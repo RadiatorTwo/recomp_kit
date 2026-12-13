@@ -557,7 +557,8 @@ Your own with `Row::on_off` / `Row::choice` (use and save values at once, mostly
 there are any, the gamepad layout.
 
 While it is open, `window::pump` waits in it. The game stands still and the guest's clock is
-set back afterwards (GetTickCount, timeGetTime and QPC do not move on). The fixed logic clock
+set back afterwards (GetTickCount, timeGetTime, QPC and RDTSC do not move on: RDTSC reads the
+guest clock, `rt::set_rdtsc_clock`; Pandemonium's only clock is RDTSC). The fixed logic clock
 (`tween::LogicClock`) jumps to now afterwards, without catching up. If a game reads both clocks
 in the mission, check the pause as in 8b, point 8 (mission time, timers). The game still gets
 keys and buttons that are released, but not the mouse movement for DirectInput. Test: open and

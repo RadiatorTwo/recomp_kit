@@ -1680,6 +1680,12 @@ pub fn guest_us() -> u64 {
     (start_time().elapsed().as_micros() as i64 + CLOCK_SHIFT.load(Ordering::Relaxed)).max(0) as u64
 }
 
+/// The guest's clock in ns: what RDTSC reads (`recomp::rt::set_rdtsc_clock`).
+pub fn guest_ns() -> u64 {
+    (start_time().elapsed().as_nanos() as i64 + CLOCK_SHIFT.load(Ordering::Relaxed) * 1000).max(0)
+        as u64
+}
+
 /// The guest's clock reads `us` now.
 pub fn set_guest_us(us: u64) {
     CLOCK_SHIFT.store(

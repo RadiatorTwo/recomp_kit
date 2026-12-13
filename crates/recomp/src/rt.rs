@@ -442,12 +442,26 @@ pub extern "C" fn rt_cpuid(cpu: *mut Cpu) {
     }
 }
 
+/// The clock RDTSC reads, in ns (`set_rdtsc_clock`).
+static RDTSC_CLOCK: OnceLock<fn() -> u64> = OnceLock::new();
+
+/// RDTSC reads `clock` (ns) instead of the time since the first RDTSC: the host's guest clock,
+/// so a game timed by RDTSC stands still when the host stops the guest's clock (a menu over
+/// the game, a savestate). Set once, before the game runs.
+pub fn set_rdtsc_clock(clock: fn() -> u64) {
+    let _ = RDTSC_CLOCK.set(clock);
+}
+
+/// A counter at 1 GHz (ns): games divide it by their own measure (cycles over a Sleep).
 pub extern "C" fn rt_rdtsc(cpu: *mut Cpu) {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
-    let t = START
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_nanos() as u64;
+    let t = match RDTSC_CLOCK.get() {
+        Some(clock) => clock(),
+        None => START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_nanos() as u64,
+    };
     let c = unsafe { &mut *cpu };
     c.r[EAX] = t as u32;
     c.r[EDX] = (t >> 32) as u32;
