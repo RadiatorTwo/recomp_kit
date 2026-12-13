@@ -5,7 +5,7 @@
 //! (`tween::LogicClock`, GUIDE.md 8b).
 //!
 //! Saved in the game's key: `VSync` (on by default), `MaxFps` (pictures a second, 0 unlimited,
-//! the default).
+//! `DISPLAY` the display's refresh rate, the default).
 
 use super::advapi32;
 use super::setting::Setting;
@@ -37,14 +37,18 @@ pub fn set_display_pace(on: bool) {
     DISPLAY_PACE.set(on)
 }
 
-/// The menu's choices for the most pictures a second; 0 unlimited (with vsync: the display's
-/// refresh).
-pub const CHOICES: [u32; 10] = [30, 60, 75, 90, 120, 144, 165, 240, 360, 0];
+/// `MaxFps` for the display's refresh rate: as many pictures a second as the display the window
+/// is on shows (also without vsync), the default.
+pub const DISPLAY: u32 = 1;
+
+/// The menu's choices for the most pictures a second: `DISPLAY`, numbers, 0 unlimited (with
+/// vsync: the display's refresh).
+pub const CHOICES: [u32; 11] = [DISPLAY, 30, 60, 75, 90, 120, 144, 165, 240, 360, 0];
 
 /// The setting `MaxFps`, `u32::MAX` until read.
 static MAX_FPS: AtomicU32 = AtomicU32::new(u32::MAX);
 
-/// The most pictures a second, 0 unlimited.
+/// The setting: the most pictures a second, `DISPLAY` the display's refresh rate, 0 unlimited.
 pub fn max_fps() -> u32 {
     let v = MAX_FPS.load(Ordering::Relaxed);
     if v != u32::MAX {
@@ -53,7 +57,7 @@ pub fn max_fps() -> u32 {
     let v = advapi32::value("", "MaxFps")
         .and_then(|(_, d)| Some(u32::from_le_bytes(d.get(..4)?.try_into().ok()?)))
         .filter(|v| CHOICES.contains(v))
-        .unwrap_or(0);
+        .unwrap_or(DISPLAY);
     MAX_FPS.store(v, Ordering::Relaxed);
     v
 }
@@ -63,10 +67,13 @@ pub fn set_max_fps(v: u32) {
     advapi32::set_value("", "MaxFps", 4, &v.to_le_bytes());
 }
 
-/// The shortest time between two pictures the setting allows (zero: unlimited).
+/// The shortest time between two pictures the setting allows (zero: unlimited; `DISPLAY` while
+/// the display's rate is not known yet).
 pub fn min_period() -> Duration {
     match max_fps() {
         0 => Duration::ZERO,
+        DISPLAY => super::window::refresh_hz()
+            .map_or(Duration::ZERO, |hz| Duration::from_secs_f64(1.0 / hz)),
         f => Duration::from_secs(1) / f,
     }
 }

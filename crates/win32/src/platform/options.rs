@@ -228,11 +228,15 @@ pub fn display_pace() -> Row {
 pub fn max_fps() -> Row {
     Row::choice(
         "Max FPS",
-        "The most pictures a second (Unlimited with VSync: the display's refresh)",
+        "The most pictures a second. Display: as many as the display shows (Unlimited with VSync too)",
         || {
             let c = super::frame_limit::CHOICES;
             let text = |n: u32| match n {
                 0 => "Unlimited".to_string(),
+                super::frame_limit::DISPLAY => match super::window::refresh_hz() {
+                    Some(hz) => format!("Display ({} Hz)", hz.round()),
+                    None => "Display".to_string(),
+                },
                 n => n.to_string(),
             };
             let cur = super::frame_limit::max_fps();
