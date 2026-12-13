@@ -75,6 +75,9 @@ fn sample(h: windows_sys::Win32::Foundation::HANDLE) {
     let mut stack = vec![0u8; 64 << 10];
     let mut stack_len;
     let mut last = std::time::Instant::now();
+    let started = last;
+    let mut all: HashMap<String, u64> = HashMap::new();
+    let mut windows: Vec<String> = Vec::new();
     log!("sample: started");
     loop {
         std::thread::sleep(std::time::Duration::from_micros(500));
@@ -196,15 +199,24 @@ fn sample(h: windows_sys::Win32::Foundation::HANDLE) {
             last = std::time::Instant::now();
             let mut v: Vec<_> = counts.drain().collect();
             v.sort_unstable_by(|a, b| b.1.cmp(&a.1));
-            log!("sample: {total} samples, {}", super::stats::summary());
+            let summary = super::stats::summary();
+            log!("sample: {total} samples, {summary}");
             if let Some(path) = recomp::config::env("SAMPLE_RAW") {
-                // every sample's name, for symbolising our own addresses against the link map
-                let _ = std::fs::write(
-                    path,
-                    v.iter()
-                        .map(|(k, n)| format!("{n} {k}\n"))
-                        .collect::<String>(),
-                );
+                // every sample's name since the start, for symbolising our own addresses
+                // against the link map; with `<PREFIX>_SAMPLE_FROM=<s>` only the windows from
+                // that many seconds on (a race, not the menus), and their frame rates
+                let from: u64 = recomp::config::env("SAMPLE_FROM").and_then(|s| s.parse().ok()).unwrap_or(0);
+                if started.elapsed().as_secs() >= from {
+                    for (k, n) in &v {
+                        *all.entry(k.clone()).or_default() += *n as u64;
+                    }
+                    windows.push(summary);
+                    let mut a: Vec<_> = all.iter().collect();
+                    a.sort_unstable_by(|x, y| y.1.cmp(x.1));
+                    let mut text = windows.iter().map(|w| format!("# {w}\n")).collect::<String>();
+                    text.extend(a.iter().map(|(k, n)| format!("{n} {k}\n")));
+                    let _ = std::fs::write(path, text);
+                }
             }
             for (name, n) in v.iter().take(25) {
                 log!("sample: {:5.1}% {name}", *n as f64 * 100.0 / total as f64);
