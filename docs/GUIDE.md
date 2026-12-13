@@ -199,6 +199,10 @@ name the function).
   A script with times in ms never reaches the same place deep in a race: let the player
   record the way there.
 - `--no-video`: videos end at once.
+- `--audio-out=file.wav`: what the mixer gives out (DirectSound, CD music, the videos'
+  sound), written as a WAV (16-bit stereo at the device's rate). Check the sound without
+  listening: loudness per second, samples at full scale. The header is brought up to date
+  every second, so a killed run still leaves a whole file.
 - `--background`: no start window, the game's window on a monitor other than the
   main one and without taking the focus, so you keep working while tests run.
 
@@ -673,7 +677,10 @@ fcop_plain_launcher`, the launcher started from the folder with `game_files`.
   image is not needed for the music; `cdaudio.rs` plays only these files. The CD device answers `mciSendCommandA` and
   `mciSendStringA` ("open cdaudio", "set cdaudio time format msf", "play cdaudio from .. to
   ..", "status cdaudio ..."). The string form knows only the device type `cdaudio`, no
-  aliases.
+  aliases. CD music and the game's sounds are one digital sum (a sound card added them after
+  its converters): a limiter after the mix (`Limiter` in dsound.rs, 2 ms lookahead) keeps it
+  under full scale. Without it, loud CD tracks (Ultim@te Race Pro's reaches full scale) with
+  the game's sounds on top were cut off hard and crackled.
 
 ## 10. Difference test and release
 

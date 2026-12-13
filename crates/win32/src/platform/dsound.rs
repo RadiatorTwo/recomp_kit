@@ -199,6 +199,75 @@ struct Mixer {
     wave_gain: f32,
     out_rate: u32,
     started: bool,
+    /// `--audio-out`
+    record: Option<Record>,
+    limiter: Limiter,
+}
+
+/// Keeps the sum of everything that plays under full scale. A sound card added the CD's music
+/// to the wave output after its converters, with room to spare; here both are one digital sum,
+/// and loud CD music (Ultim@te Race Pro's track 2 already reaches full scale) with the game's
+/// sounds on top went over and was cut off hard (heard as crackling). The limiter looks a
+/// little ahead (`LOOKAHEAD`), lowers the gain smoothly before a peak arrives and lets it come
+/// back slowly; below `CEILING` it changes nothing.
+struct Limiter {
+    /// the frames not yet given out (the lookahead), oldest first
+    delay: VecDeque<[f32; 2]>,
+    /// the gain each frame in `delay` needs, as a running minimum: (frame number, gain), gains
+    /// rising from front to back
+    need: VecDeque<(u64, f32)>,
+    /// frames taken in so far
+    n: u64,
+    gain: f32,
+}
+
+const CEILING: f32 = 0.95;
+/// seconds
+const LOOKAHEAD: f32 = 0.002;
+const RELEASE: f32 = 0.15;
+
+impl Limiter {
+    const fn new() -> Limiter {
+        Limiter {
+            delay: VecDeque::new(),
+            need: VecDeque::new(),
+            n: 0,
+            gain: 1.0,
+        }
+    }
+
+    /// Limit `out` in place (it comes out `LOOKAHEAD` later).
+    fn run(&mut self, out: &mut [[f32; 2]], rate: u32) {
+        let look = ((rate as f32 * LOOKAHEAD) as usize).max(1);
+        // the gain reaches 99 % of a lower one within the lookahead, and 63 % of a higher
+        // one within the release time
+        let attack = 1.0 - 0.01f32.powf(1.0 / look as f32);
+        let release = 1.0 - (-1.0 / (rate as f32 * RELEASE)).exp();
+        for o in out.iter_mut() {
+            let peak = o[0].abs().max(o[1].abs());
+            let need = if peak > CEILING { CEILING / peak } else { 1.0 };
+            while self.need.back().is_some_and(|&(_, g)| g >= need) {
+                self.need.pop_back();
+            }
+            self.need.push_back((self.n, need));
+            self.delay.push_back(*o);
+            self.n += 1;
+            // the oldest frame still in the window: what goes out now, or the first of the window
+            let first = self.n.saturating_sub(look as u64 + 1);
+            while self.need.front().is_some_and(|&(i, _)| i < first) {
+                self.need.pop_front();
+            }
+            let want = self.need.front().map_or(1.0, |&(_, g)| g);
+            let k = if want < self.gain { attack } else { release };
+            self.gain += (want - self.gain) * k;
+            *o = if self.delay.len() > look {
+                let x = self.delay.pop_front().unwrap();
+                [x[0] * self.gain, x[1] * self.gain]
+            } else {
+                [0.0; 2]
+            };
+        }
+    }
 }
 
 static MIX: Mutex<Mixer> = Mutex::new(Mixer {
@@ -211,6 +280,8 @@ static MIX: Mutex<Mixer> = Mutex::new(Mixer {
     wave_gain: 1.0,
     out_rate: 44100,
     started: false,
+    record: None,
+    limiter: Limiter::new(),
 });
 
 /// CD audio being played: 44.1 kHz 16-bit stereo, interleaved.
@@ -428,6 +499,76 @@ impl Mixer {
         if let Some(c) = &mut self.cd {
             c.mix(out, rate, self.cd_gain);
         }
+        self.limiter.run(out, rate);
+        if let Some(r) = &mut self.record {
+            r.write(out);
+        }
+    }
+}
+
+/// `--audio-out=file.wav`: what is mixed, written to a WAV file (16-bit stereo at the output's
+/// rate) to check the sound without listening. Its header is brought up to date every second,
+/// so the file is whole however the program ends.
+struct Record {
+    file: std::io::BufWriter<std::fs::File>,
+    rate: u32,
+    frames: u32,
+    flushed: u32,
+}
+
+impl Record {
+    fn open(path: &str, rate: u32) -> Option<Record> {
+        let file = std::fs::File::create(path)
+            .map_err(|e| log!("warn: --audio-out {path}: {e}"))
+            .ok()?;
+        let mut r = Record {
+            file: std::io::BufWriter::new(file),
+            rate,
+            frames: 0,
+            flushed: 0,
+        };
+        r.header().ok()?;
+        log!("audio: writing what is played to {path} ({rate} Hz)");
+        Some(r)
+    }
+
+    fn header(&mut self) -> std::io::Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        let data = self.frames * 4;
+        let mut h = Vec::with_capacity(44);
+        h.extend_from_slice(b"RIFF");
+        h.extend_from_slice(&(36 + data).to_le_bytes());
+        h.extend_from_slice(b"WAVEfmt ");
+        h.extend_from_slice(&16u32.to_le_bytes());
+        h.extend_from_slice(&1u16.to_le_bytes());
+        h.extend_from_slice(&2u16.to_le_bytes());
+        h.extend_from_slice(&self.rate.to_le_bytes());
+        h.extend_from_slice(&(self.rate * 4).to_le_bytes());
+        h.extend_from_slice(&4u16.to_le_bytes());
+        h.extend_from_slice(&16u16.to_le_bytes());
+        h.extend_from_slice(b"data");
+        h.extend_from_slice(&data.to_le_bytes());
+        self.file.flush()?;
+        let f = self.file.get_mut();
+        f.seek(SeekFrom::Start(0))?;
+        f.write_all(&h)?;
+        f.seek(SeekFrom::End(0))?;
+        Ok(())
+    }
+
+    fn write(&mut self, out: &[[f32; 2]]) {
+        use std::io::Write;
+        for f in out {
+            for s in f {
+                let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+                let _ = self.file.write_all(&v.to_le_bytes());
+            }
+        }
+        self.frames += out.len() as u32;
+        if self.frames - self.flushed >= self.rate {
+            self.flushed = self.frames;
+            let _ = self.header();
+        }
     }
 }
 
@@ -477,12 +618,18 @@ fn start_output() {
             }
         }
     });
+    if stream.is_none() {
+        MIX.lock().unwrap_or_else(|e| e.into_inner()).out_rate = 44100;
+    }
+    if let Some(path) = recomp::config::env("AUDIO_OUT") {
+        let mut m = MIX.lock().unwrap_or_else(|e| e.into_inner());
+        m.record = Record::open(&path, m.out_rate);
+    }
     match stream {
         // the stream plays as long as it exists: for the whole run
         Some(s) => std::mem::forget(s),
         None => {
             log!("warn: no audio output: sound runs silently");
-            MIX.lock().unwrap_or_else(|e| e.into_inner()).out_rate = 44100;
             std::thread::spawn(|| {
                 let mut buf = vec![[0.0f32; 2]; 441];
                 loop {
@@ -1024,3 +1171,36 @@ pub const IMPORTS: &[Import] = &[
     ("DirectSoundEnumerateA", 2, direct_sound_enumerate),
     ("PlaySoundA", 3, play_sound),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(amp: f32, n: usize) -> Vec<[f32; 2]> {
+        (0..n)
+            .map(|i| {
+                let x = amp * (i as f32 * 0.05).sin();
+                [x, -x]
+            })
+            .collect()
+    }
+
+    /// Too loud: kept under full scale; quiet: the same samples, only later.
+    #[test]
+    fn limiter() {
+        let rate = 48000;
+        let mut l = Limiter::new();
+        let mut loud = sine(1.6, rate as usize);
+        l.run(&mut loud, rate);
+        let peak = loud.iter().flatten().fold(0f32, |m, x| m.max(x.abs()));
+        assert!(peak <= 1.0 && peak > 0.9, "peak {peak}");
+
+        let mut l = Limiter::new();
+        let quiet = sine(0.5, 2000);
+        let mut out = quiet.clone();
+        l.run(&mut out, rate);
+        let look = (rate as f32 * LOOKAHEAD) as usize;
+        assert!(out[..look].iter().all(|f| *f == [0.0; 2]));
+        assert_eq!(&out[look..], &quiet[..quiet.len() - look]);
+    }
+}
