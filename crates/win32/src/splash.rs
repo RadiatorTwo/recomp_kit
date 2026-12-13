@@ -15,7 +15,7 @@ pub fn background() -> bool {
 mod win {
     use super::background;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::thread::JoinHandle;
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Graphics::Gdi::*;
@@ -26,6 +26,9 @@ mod win {
     static WINDOW: AtomicIsize = AtomicIsize::new(0);
     static TEXT: AtomicIsize = AtomicIsize::new(0);
     static BUTTON: AtomicIsize = AtomicIsize::new(0);
+    static BAR: AtomicIsize = AtomicIsize::new(0);
+    /// the bar's fill in 1/1000, u32::MAX: no bar
+    static FILL: AtomicU32 = AtomicU32::new(u32::MAX);
     /// we close it (the game starts, or the player read an error): not the player quitting
     static OURS: AtomicBool = AtomicBool::new(false);
     static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
@@ -54,6 +57,21 @@ mod win {
         }
     }
 
+    /// The bar: `fill` 0.0 to 1.0, None hides it.
+    pub fn bar(fill: Option<f32>) {
+        let v = fill.map_or(u32::MAX, |f| (f.clamp(0.0, 1.0) * 1000.0) as u32);
+        if FILL.swap(v, Ordering::AcqRel) == v {
+            return;
+        }
+        let h = BAR.load(Ordering::Acquire) as HWND;
+        if !h.is_null() {
+            unsafe {
+                ShowWindow(h, if fill.is_some() { SW_SHOWNA } else { SW_HIDE });
+                InvalidateRect(h, std::ptr::null(), 0);
+            }
+        }
+    }
+
     pub fn close() {
         OURS.store(true, Ordering::Release);
         let h = WINDOW.load(Ordering::Acquire);
@@ -70,6 +88,7 @@ mod win {
             return false;
         }
         OURS.store(true, Ordering::Release);
+        bar(None);
         status(text);
         unsafe { ShowWindow(BUTTON.load(Ordering::Acquire) as HWND, SW_SHOW) };
         if let Some(t) = THREAD.lock().unwrap().take() {
@@ -92,6 +111,14 @@ mod win {
                 hbrBackground: (COLOR_BTNFACE + 1) as usize as HBRUSH,
                 lpszClassName: class.as_ptr(),
                 ..std::mem::zeroed()
+            };
+            RegisterClassW(&wc);
+            let bar_class = wide("SplashBar");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(bar_proc),
+                lpszClassName: bar_class.as_ptr(),
+                hbrBackground: std::ptr::null_mut(),
+                ..wc
             };
             RegisterClassW(&wc);
             let (w, h) = (px(560), px(340));
@@ -181,10 +208,23 @@ mod win {
                 20,
                 58,
                 510,
-                190,
+                140,
                 0,
                 normal,
             );
+            let fill = FILL.load(Ordering::Acquire) != u32::MAX;
+            let bar = child(
+                "SplashBar",
+                "",
+                if fill { WS_VISIBLE } else { 0 },
+                20,
+                210,
+                510,
+                20,
+                0,
+                normal,
+            );
+            BAR.store(bar as isize, Ordering::Release);
             let button = child(
                 "BUTTON",
                 "Close",
@@ -208,8 +248,38 @@ mod win {
             }
             WINDOW.store(0, Ordering::Release);
             TEXT.store(0, Ordering::Release);
+            BAR.store(0, Ordering::Release);
             DeleteObject(big as HGDIOBJ);
             DeleteObject(normal as HGDIOBJ);
+        }
+    }
+
+    /// The bar: a frame, filled from the left in the selection colour.
+    unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        unsafe {
+            if msg != WM_PAINT {
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut r: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut r);
+            FillRect(dc, &r, GetSysColorBrush(COLOR_BTNSHADOW));
+            let inner = RECT {
+                left: r.left + 1,
+                top: r.top + 1,
+                right: r.right - 1,
+                bottom: r.bottom - 1,
+            };
+            FillRect(dc, &inner, GetSysColorBrush(COLOR_WINDOW));
+            let fill = FILL.load(Ordering::Acquire).min(1000) as i32;
+            let done = RECT {
+                right: inner.left + (inner.right - inner.left) * fill / 1000,
+                ..inner
+            };
+            FillRect(dc, &done, GetSysColorBrush(COLOR_HIGHLIGHT));
+            EndPaint(hwnd, &ps);
+            0
         }
     }
 
@@ -299,6 +369,12 @@ mod unix {
         send('s', text);
     }
 
+    /// The text and the bar's fill (0.0 to 1.0): sent as "p<fill in 1/1000> <text>".
+    pub fn progress(text: &str, fill: f32) {
+        let v = (fill.clamp(0.0, 1.0) * 1000.0) as u32;
+        send('p', &format!("{v} {text}"));
+    }
+
     pub fn close() {
         OURS.store(true, Ordering::Release);
         // the end of its input closes it
@@ -348,12 +424,15 @@ mod unix {
 
     enum Msg {
         Status(String),
+        Progress(u32, String),
         Fail(String),
         End,
     }
 
     struct App {
         text: String,
+        /// the bar's fill in 1/1000, None: no bar
+        fill: Option<u32>,
         failed: bool,
         cursor: (f64, f64),
         window: Option<(Window, Gl)>,
@@ -371,6 +450,9 @@ mod unix {
                 let text = line.get(1..).unwrap_or("").replace('\u{1f}', "\n");
                 let _ = proxy.send_event(if line.starts_with('f') {
                     Msg::Fail(text)
+                } else if line.starts_with('p') {
+                    let (fill, text) = text.split_once(' ').unwrap_or((text.as_str(), ""));
+                    Msg::Progress(fill.parse().unwrap_or(0), text.to_string())
                 } else {
                     Msg::Status(text)
                 });
@@ -379,6 +461,7 @@ mod unix {
         });
         let mut app = App {
             text: "Starting...".into(),
+            fill: None,
             failed: false,
             cursor: (0.0, 0.0),
             window: None,
@@ -457,11 +540,31 @@ mod unix {
             };
             let mut px = vec![BACK; (W * H) as usize];
             text(&mut px, 10, 10, crate::game::id().title, TITLE);
+            // the bar at the bottom, where the error's buttons go
+            const BAR: [i32; 4] = [10, H - 24, W - 10, H - 14];
             let bottom = if self.failed {
                 buttons()[0].0[1] - 6
+            } else if self.fill.is_some() {
+                BAR[1] - 6
             } else {
                 H - 10
             };
+            if let Some(fill) = self.fill.filter(|_| !self.failed) {
+                let [x0, y0, x1, y1] = BAR;
+                let end = x0 + 1 + (x1 - x0 - 2) * fill.min(1000) as i32 / 1000;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let edge = x == x0 || x == x1 - 1 || y == y0 || y == y1 - 1;
+                        px[(y * W + x) as usize] = if edge {
+                            EDGE
+                        } else if x < end {
+                            TITLE
+                        } else {
+                            FACE
+                        };
+                    }
+                }
+            }
             for (i, line) in wrap(&self.text, W - 20).iter().enumerate() {
                 let y = 30 + 11 * i as i32;
                 if y + 8 > bottom {
@@ -529,6 +632,10 @@ mod unix {
         fn user_event(&mut self, el: &ActiveEventLoop, m: Msg) {
             match m {
                 Msg::Status(t) => self.text = t,
+                Msg::Progress(fill, t) => {
+                    self.text = t;
+                    self.fill = Some(fill);
+                }
                 Msg::Fail(t) => {
                     self.text = t;
                     self.failed = true;
@@ -609,6 +716,21 @@ pub fn status(text: &str) {
     win::status(text);
     #[cfg(unix)]
     unix::status(text);
+}
+
+/// Progress: the text and a bar's fill (0.0 to 1.0). Not on stderr (it comes often); the
+/// listener gets the text.
+pub fn progress(text: &str, fill: f32) {
+    if let Some(f) = &*LISTENER.lock().unwrap_or_else(|e| e.into_inner()) {
+        f(text);
+    }
+    #[cfg(windows)]
+    {
+        win::status(text);
+        win::bar(Some(fill));
+    }
+    #[cfg(unix)]
+    unix::progress(text, fill);
 }
 
 /// The game's window is there: close ours.

@@ -119,7 +119,9 @@ fn start() -> u32 {
     let ranges = g.functions(&all);
     platform::dinput::start(); // gamepads are found while we compile
     splash::status("Compiling the game...");
+    recomp::jit::on_progress(compile_progress);
     let t = Instant::now();
+    splash::progress("Decoding the game's functions...", 0.0);
     let mut code = Code::new(&all);
     let prog = Program::build(&mut code, &ranges);
     let smc = Smc::find(&prog, &mut code, &g.smc());
@@ -154,10 +156,31 @@ fn start() -> u32 {
     for (addr, e) in &st.failed {
         eprintln!("warning: function {addr:#x} not compiled: {e}");
     }
+    splash::progress("Starting the game...", 1.0);
     let code = platform::run_game(&img, &dlls, dir);
 
     drop(compiled);
     code
+}
+
+/// The start window's bar over compiling: decoding the functions takes about the first 15 %,
+/// lifting the next 25 %, compiling on every core most of the rest (as measured on first
+/// starts; linking the cached code is quick).
+fn compile_progress(step: recomp::jit::Step, done: usize, total: usize) {
+    use recomp::jit::Step;
+    let part = done as f32 / total.max(1) as f32;
+    let (text, fill) = match step {
+        Step::Lift => (
+            format!("Translating the game's code... {done} of {total} functions"),
+            0.15 + 0.25 * part,
+        ),
+        Step::Compile => (
+            format!("Compiling the game's code... {done} of {total} functions"),
+            0.40 + 0.57 * part,
+        ),
+        Step::Link => ("Linking the compiled code...".to_string(), 0.97),
+    };
+    splash::progress(&text, fill);
 }
 
 /// What the compiled code depends on: this program (any change to the recompiler or the game
