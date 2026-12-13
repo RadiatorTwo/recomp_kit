@@ -208,6 +208,8 @@ fn poll(wait: Duration) {
     let mut guard = st();
     let s = &mut *guard;
     let hwnd = s.main;
+    // a key repeat folded into a pending WM_KEYDOWN: its character is not queued again
+    let mut folded = false;
     // in a logic loop the input waits for the next frame's start (`input_clock`)
     while let Some(i) = (!super::input_clock::gated())
         .then(window::next_input)
@@ -241,16 +243,26 @@ fn poll(wait: Duration) {
                     (true, true) => WM_SYSKEYDOWN,
                     (false, true) => WM_SYSKEYUP,
                 };
-                s.queue.push_back(m(msg, vk as u32, lp));
+                folded = repeat && fold_repeat(&mut s.queue, msg, vk as u32);
+                if !folded {
+                    s.queue.push_back(m(msg, vk as u32, lp));
+                }
             }
-            Input::Char(ch) => s.queue.push_back(m(WM_CHAR, ch as u32, 1)),
+            Input::Char(ch) => {
+                if !std::mem::take(&mut folded) {
+                    s.queue.push_back(m(WM_CHAR, ch as u32, 1));
+                }
+            }
             Input::Move(x, y) => {
                 s.mouse = (x, y);
-                s.queue.push_back(m(
-                    WM_MOUSEMOVE,
-                    buttons(&s.keys),
-                    (x as u32 & 0xffff) | (y as u32) << 16,
-                ));
+                push_move(
+                    &mut s.queue,
+                    m(
+                        WM_MOUSEMOVE,
+                        buttons(&s.keys),
+                        (x as u32 & 0xffff) | (y as u32) << 16,
+                    ),
+                );
             }
             Input::Button(b, down) => {
                 super::dinput::button(b, down);
@@ -321,6 +333,34 @@ fn poll(wait: Duration) {
         {
             s.queue.push_back(m);
         }
+    }
+}
+
+/// A key's auto-repeat while its last WM_KEYDOWN still waits in the queue: Windows counts it
+/// in that message's repeat count (lParam bits 0..15) instead of queueing another. A game that
+/// takes one message a frame (Pandemonium's 0x436e20) otherwise falls behind a held key, by
+/// two messages per repeat (WM_KEYDOWN and WM_CHAR), and still sees it held long after its
+/// release, the longer the longer it was held. Returns whether the repeat was folded in.
+fn fold_repeat(queue: &mut VecDeque<Msg>, msg: u32, vk: u32) -> bool {
+    let last = queue.iter_mut().rev().find(|q| {
+        q.wp == vk && matches!(q.msg, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP)
+    });
+    match last {
+        Some(q) if q.msg == msg => {
+            let count = (q.lp & 0xffff).saturating_add(1).min(0xffff);
+            q.lp = q.lp & !0xffff | count;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// WM_MOUSEMOVE: Windows keeps one pending, at the cursor's latest place; a new move replaces a
+/// move still last in the queue (a move before a click stays, so the click is where it was).
+fn push_move(queue: &mut VecDeque<Msg>, m: Msg) {
+    match queue.back_mut() {
+        Some(q) if q.msg == WM_MOUSEMOVE && q.hwnd == m.hwnd => *q = m,
+        _ => queue.push_back(m),
     }
 }
 
@@ -1740,7 +1780,10 @@ fn enum_windows(c: &mut Cpu) -> u32 {
 /// CreateDialogParamA(instance, template, parent, procedure, lparam): modeless dialogs are
 /// not made (Ultim@te Race shows "waiting" boxes with them and goes on without one).
 fn create_dialog_param(c: &mut Cpu) -> u32 {
-    log!("CreateDialogParamA template {:#x}: no modeless dialog", arg(c, 1));
+    log!(
+        "CreateDialogParamA template {:#x}: no modeless dialog",
+        arg(c, 1)
+    );
     0
 }
 
@@ -1928,7 +1971,8 @@ pub const IMPORTS: &[Import] = &[
 #[cfg(test)]
 mod tests {
     use super::{
-        WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, is_keyboard_hook_message,
+        Msg, VecDeque, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_MOUSEMOVE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        fold_repeat, is_keyboard_hook_message, push_move,
     };
 
     #[test]
@@ -1938,5 +1982,44 @@ mod tests {
         }
         assert!(!is_keyboard_hook_message(WM_CHAR));
         assert!(!is_keyboard_hook_message(0x103)); // WM_DEADCHAR
+    }
+
+    fn msg(msg: u32, wp: u32, lp: u32) -> Msg {
+        Msg {
+            hwnd: 1,
+            msg,
+            wp,
+            lp,
+        }
+    }
+
+    #[test]
+    fn held_key_repeats_fold_into_the_pending_keydown() {
+        let mut q = VecDeque::new();
+        q.push_back(msg(WM_KEYDOWN, 0x41, 0x001e_0001));
+        q.push_back(msg(WM_CHAR, 0x61, 1));
+        q.push_back(msg(WM_MOUSEMOVE, 0, 0));
+        for _ in 0..50 {
+            assert!(fold_repeat(&mut q, WM_KEYDOWN, 0x41));
+        }
+        assert_eq!(q.len(), 3);
+        assert_eq!(q[0].lp, 0x001e_0001 + 50);
+        // another key's repeat has no pending keydown of its own
+        assert!(!fold_repeat(&mut q, WM_KEYDOWN, 0x53));
+        // after the release a new press is queued, not folded
+        q.push_back(msg(WM_KEYUP, 0x41, 0xc01e_0001));
+        assert!(!fold_repeat(&mut q, WM_KEYDOWN, 0x41));
+    }
+
+    #[test]
+    fn mouse_moves_keep_one_pending() {
+        let mut q = VecDeque::new();
+        push_move(&mut q, msg(WM_MOUSEMOVE, 0, 1));
+        push_move(&mut q, msg(WM_MOUSEMOVE, 0, 2));
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].lp, 2);
+        q.push_back(msg(0x201, 1, 2));
+        push_move(&mut q, msg(WM_MOUSEMOVE, 1, 3));
+        assert_eq!(q.len(), 3);
     }
 }

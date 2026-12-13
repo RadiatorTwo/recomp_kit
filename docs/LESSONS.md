@@ -270,6 +270,11 @@ White. Most apply to any game of that time. Add new ones here.
   Show blits to the primary at the next message poll, a Flip, or 50 ms after the first unshown
   change: showing every blit makes menus flicker while they build up.
 - Keyboard hooks (WH_KEYBOARD) get only the four key messages, not WM_CHAR.
+- A game may take one message a frame (Pandemonium's 0x436e20: one PeekMessage/GetMessage
+  round). A held key's auto-repeat then piles up (WM_KEYDOWN and WM_CHAR per repeat) and the
+  key stays held after its release, the longer the longer it was held. As Windows does, a
+  repeat folds into the pending WM_KEYDOWN's repeat count (`fold_repeat`) and only one
+  WM_MOUSEMOVE waits at the end of the queue (`push_move`).
 - Gamepad triggers do not all rest at 0: a "HID-compliant game controller" through gilrs rests
   at ~0.45, and a fixed threshold (0.3) fired the heavy weapon all the time. Note each pad's
   lowest trigger value seen (the first read to start with) and count 30% of the travel beyond
