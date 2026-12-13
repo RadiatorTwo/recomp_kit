@@ -1357,7 +1357,38 @@ fn get_desktop_window(_: &mut Cpu) -> u32 {
 }
 
 fn get_parent(c: &mut Cpu) -> u32 {
-    st().wins.get(&arg(c, 0)).map_or(0, |w| w.parent)
+    let h = arg(c, 0);
+    // a dialog control's parent is its dialog
+    if dialog::owns(h) {
+        return if h & 0xff != 0 { h & !0xff } else { 0 };
+    }
+    st().wins.get(&h).map_or(0, |w| w.parent)
+}
+
+/// EnumChildWindows(parent, callback, lparam): every window below `parent` (children and
+/// theirs), until the callback returns 0.
+fn enum_child_windows(c: &mut Cpu) -> u32 {
+    let (p, cb, lp) = (arg(c, 0), arg(c, 1), arg(c, 2));
+    let below: Vec<u32> = {
+        let s = st();
+        s.wins
+            .keys()
+            .copied()
+            .filter(|&h| {
+                let mut up = s.wins[&h].parent;
+                while up != 0 && up != p {
+                    up = s.wins.get(&up).map_or(0, |w| w.parent);
+                }
+                up == p && p != 0
+            })
+            .collect()
+    };
+    for h in below {
+        if guest_call(c, cb, &[h, lp]) == 0 {
+            break;
+        }
+    }
+    1
 }
 
 fn is_window(c: &mut Cpu) -> u32 {
@@ -1874,6 +1905,9 @@ pub const IMPORTS: &[Import] = &[
     ("CreateAcceleratorTableA", 2, load_resource_handle),
     ("DestroyAcceleratorTable", 1, ret1),
     ("EnumWindows", 2, enum_windows),
+    ("EnumChildWindows", 3, enum_child_windows),
+    // the system's colours stay as they are (the game sets them for its window and back)
+    ("SetSysColors", 3, ret1),
     ("LoadCursorFromFileA", 1, load_resource_handle),
     // class values (icon, cursor, brush): nothing changes, the old value was 0
     ("SetClassLongA", 3, ret0),

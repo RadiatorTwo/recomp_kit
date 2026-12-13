@@ -41,6 +41,7 @@ impl Guest {
         }
         let n = data.len() as u32;
         let img = Image {
+            relocs: None,
             data,
             base: 0x400000,
             entry: TEXT,

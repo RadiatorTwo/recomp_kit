@@ -18,6 +18,10 @@ pub struct Image {
     pub base: u32,
     pub entry: u32,
     pub sections: Vec<Section>,
+    /// The words that hold an address of the image, when they are not read from its own
+    /// .reloc: an image `combine`d from several (only the first one's headers are kept).
+    /// None: from the headers (`relocated`).
+    pub relocs: Option<Vec<u32>>,
 }
 
 /// One imported function: the IAT slot the game calls through.
@@ -77,6 +81,7 @@ impl Image {
             base,
             entry,
             sections,
+            relocs: None,
         }
     }
 
@@ -136,6 +141,9 @@ impl Image {
     /// The addresses of the words the relocations (.reloc, HIGHLOW entries) name: the places
     /// that hold an address of the image (empty for an image without relocations).
     pub fn relocated(&self) -> Vec<u32> {
+        if let Some(r) = &self.relocs {
+            return r.clone();
+        }
         // images built in memory (tests) may have no headers
         let word = |o: usize| self.data.get(o..o + 4).map(|_| le32(&self.data, o));
         let Some((rva, size)) = word(0x3c).and_then(|pe| {
@@ -187,11 +195,18 @@ impl Image {
     }
 
     /// Several images (each at its own base) as one, for finding and compiling their code
-    /// together. Base and entry are the first one's; the headers of the others are left out.
+    /// together. Base and entry are the first one's; the headers of the others are left out,
+    /// but their relocations are kept (`relocs`): every part's, or none at all when one part
+    /// has none (then every aligned word is a possible pointer, in all of them alike).
     pub fn combine(parts: &[&Image]) -> Image {
         let mut data = Vec::new();
         let mut sections = Vec::new();
+        let mut relocs = Vec::new();
+        let mut all_relocated = true;
         for img in parts {
+            let r = img.relocated();
+            all_relocated &= !r.is_empty();
+            relocs.extend(r);
             let at = data.len() as u32;
             data.extend_from_slice(&img.data);
             sections.extend(img.sections.iter().map(|s| Section {
@@ -205,6 +220,7 @@ impl Image {
             base: parts[0].base,
             entry: parts[0].entry,
             sections,
+            relocs: Some(if all_relocated { relocs } else { Vec::new() }),
         }
     }
 

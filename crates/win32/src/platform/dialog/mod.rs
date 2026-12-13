@@ -1512,7 +1512,28 @@ fn message_box(c: &mut Cpu) -> u32 {
     show(c, 0, t, 0, 0)
 }
 
+/// GetNextDlgGroupItem(dialog, control, previous): the next (or previous) visible, enabled
+/// control of `control`'s group, wrapping around inside it. A group starts at a control with
+/// WS_GROUP and runs to the next one. The control itself when it is the group's only one.
+fn get_next_dlg_group_item(c: &mut Cpu) -> u32 {
+    const WS_GROUP: u32 = 0x0002_0000;
+    let (h, back) = (arg(c, 1), arg(c, 2) != 0);
+    with(h, |d, k| {
+        let Some(k) = k else { return h };
+        let cs = &d.controls;
+        let start = (0..=k).rev().find(|&i| cs[i].style & WS_GROUP != 0).unwrap_or(0);
+        let end = (k + 1..cs.len()).find(|&i| cs[i].style & WS_GROUP != 0).unwrap_or(cs.len());
+        let n = end - start;
+        (1..n)
+            .map(|s| start + (k - start + if back { n - s } else { s }) % n)
+            .find(|&i| cs[i].visible && cs[i].enabled)
+            .map_or(h, |i| cs[i].hwnd)
+    })
+    .unwrap_or(0)
+}
+
 pub const IMPORTS: &[Import] = &[
+    ("GetNextDlgGroupItem", 3, get_next_dlg_group_item),
     ("DialogBoxParamA", 5, dialog_box_param),
     ("EndDialog", 2, end_dialog),
     ("GetDlgItem", 2, get_dlg_item),

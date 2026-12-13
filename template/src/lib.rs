@@ -58,7 +58,12 @@ impl Game for MyGame {
         // a Ghidra export, when there is one (only function boundaries: fine to commit):
         // recomp::image::load_functions(include_str!("../data/functions.json"))
         let mut code = recomp::discover::Code::new(img);
-        recomp::discover::find_functions(&mut code, &[(img.entry, "entry".into())])
+        let mut seeds = vec![(img.entry, "entry".into())];
+        // the DllMain and exports of the game's DLLs (`dlls`), else they are never compiled
+        seeds.extend(win32::platform::module::seeds());
+        // every hooked function (some are called only through a pointer)
+        seeds.extend(hooks::all().into_iter().map(|(a, _)| (a, format!("hook_{a:x}"))));
+        recomp::discover::find_functions(&mut code, &seeds)
     }
 
     fn smc(&self) -> SmcSpec {

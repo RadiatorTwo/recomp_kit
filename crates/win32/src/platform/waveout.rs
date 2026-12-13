@@ -277,9 +277,21 @@ fn write(c: &mut Cpu) -> u32 {
     NOERROR
 }
 
+/// The volume last set (waveOutSetVolume), full on both sides at first.
+static VOLUME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xffff_ffff);
+
+/// waveOutGetVolume(h, &volume)
+fn get_volume(c: &mut Cpu) -> u32 {
+    if arg(c, 1) != 0 {
+        mem().wr32(arg(c, 1), VOLUME.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    NOERROR
+}
+
 /// waveOutSetVolume(h, volume): low word left, high word right (0...0xffff).
 fn set_volume(c: &mut Cpu) -> u32 {
     let v = arg(c, 1);
+    VOLUME.store(v, std::sync::atomic::Ordering::Relaxed);
     let l = (v & 0xffff).max(v >> 16) as f32 / 65535.0;
     let db100 = if l <= 0.0 {
         -10000
@@ -385,6 +397,9 @@ pub const IMPORTS: &[Import] = &[
     ("waveOutWrite", 3, write),
     ("waveOutReset", 1, reset),
     ("waveOutSetVolume", 2, set_volume),
+    ("waveOutGetVolume", 2, get_volume),
+    // a driver's default message handling (an installable driver's DriverProc): nothing
+    ("DefDriverProc", 5, |_| 0),
     ("waveOutPause", 1, pause),
     ("waveOutRestart", 1, restart),
     ("waveOutGetPosition", 3, get_position),

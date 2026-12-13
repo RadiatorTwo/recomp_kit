@@ -72,6 +72,7 @@ fn callbacks(text_name: &str) -> (Vec<u32>, Vec<u32>) {
     data.resize(0x100, 0);
     let n = data.len() as u32;
     let img = Image {
+        relocs: None,
         data: [text, data].concat(),
         base: 0x400000,
         entry: TEXT,
@@ -130,6 +131,7 @@ fn table_after_noreturn_call() {
     data.resize(0x100, 0);
     let n = data.len() as u32;
     let img = Image {
+        relocs: None,
         data: [text, data].concat(),
         base: 0x400000,
         entry: TEXT,
@@ -178,6 +180,7 @@ fn operands_before_data() {
     data.resize(0x100, 0);
     let n = data.len() as u32;
     let img = Image {
+        relocs: None,
         data: [text, data].concat(),
         base: 0x400000,
         entry: TEXT,
@@ -230,6 +233,7 @@ fn build_stops_at_table() {
     put(case1, &[0xb8, 2, 0, 0, 0, 0xc3]);
     put(exit, &[0xeb, 0xfe]);
     let img = Image {
+        relocs: None,
         data: text,
         base: 0x400000,
         entry: f,
@@ -292,6 +296,7 @@ fn far_call_is_no_function() {
     data.resize(0x100, 0);
     let n = data.len() as u32;
     let img = Image {
+        relocs: None,
         data: [text, data].concat(),
         base: 0x400000,
         entry: TEXT,

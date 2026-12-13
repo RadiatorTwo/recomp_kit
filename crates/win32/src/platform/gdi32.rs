@@ -1082,6 +1082,8 @@ pub const IMPORTS: &[Import] = &[
     // drawing on a window's DC is not shown yet (the game's own screens are DirectDraw and
     // Glide)
     ("BitBlt", 9, ret1),
+    // drawing on the window's DC (a frame in WM_PAINT): the picture covers it
+    ("Rectangle", 5, ret1),
     ("StretchBlt", 11, ret1),
     ("PatBlt", 6, pat_blt),
     ("StretchDIBits", 13, stretch_dibits),
