@@ -1,5 +1,6 @@
 //! Menus (USER32): kept as items so a game (an MFC frame) can load, change and ask about its
-//! menu. They are not shown: the games draw their own screens.
+//! menu. They are not shown (the games draw their own screens), except a menu bar the game
+//! wants shown (`Game::menu_bar`): the window shows it as an overlay menu (`bar`).
 
 use super::{Import, ResId, arg, cstr, mem, put_cstr};
 use recomp::rt::Cpu;
@@ -291,6 +292,132 @@ fn get_menu_string(c: &mut Cpu) -> u32 {
     }
 }
 
+/// The menu bar a window has (SetMenu), and whether the window shows it now.
+struct Bar {
+    hwnd: u32,
+    menu: u32,
+    shown: bool,
+}
+
+static BAR: Mutex<Option<Bar>> = Mutex::new(None);
+
+/// SetMenu(window, menu): the window's menu bar (0: none).
+fn set_menu(c: &mut Cpu) -> u32 {
+    let (hwnd, h) = (arg(c, 0), arg(c, 1));
+    let mut bar = BAR.lock().unwrap_or_else(|e| e.into_inner());
+    if h != 0 {
+        *bar = Some(Bar {
+            hwnd,
+            menu: h,
+            shown: false,
+        });
+    } else if bar.as_ref().is_some_and(|b| b.hwnd == hwnd) {
+        *bar = None;
+    }
+    1
+}
+
+/// GetMenu(window): its menu bar, 0 for none.
+fn get_menu(c: &mut Cpu) -> u32 {
+    let hwnd = arg(c, 0);
+    BAR.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|b| b.hwnd == hwnd)
+        .map_or(0, |b| b.menu)
+}
+
+/// One menu of a menu bar as the overlay shows it: its title and its commands (text, id).
+pub struct BarMenu {
+    pub title: &'static str,
+    pub items: Vec<(&'static str, u32)>,
+}
+
+/// A menu bar set and not shown yet: its window and menus (marked shown now). The commands
+/// that can be chosen only (no separators, nothing grayed); a submenu's commands go into its
+/// menu, a command on the bar itself is a menu of its own.
+pub fn new_bar() -> Option<(u32, Vec<BarMenu>)> {
+    let mut bar = BAR.lock().unwrap_or_else(|e| e.into_inner());
+    let b = bar.as_mut().filter(|b| !b.shown)?;
+    b.shown = true;
+    let m = menus();
+    let mut out = Vec::new();
+    for it in m.items.get(&b.menu)?.iter().filter(|it| usable(it)) {
+        let mut items = Vec::new();
+        if it.flags & MF_POPUP != 0 {
+            commands(&m, it.id, &mut items, 0);
+        } else {
+            items.push((intern(&label(&it.text)), it.id));
+        }
+        if !items.is_empty() {
+            out.push(BarMenu {
+                title: intern(&label(&it.text)),
+                items,
+            });
+        }
+    }
+    Some((b.hwnd, out))
+}
+
+/// The bar was left without a choice: shown again (the game waits on it).
+pub fn show_bar_again() {
+    if let Some(b) = BAR.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        b.shown = false;
+    }
+}
+
+/// The window the menu bar is on.
+pub fn bar_window() -> Option<u32> {
+    BAR.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|b| b.hwnd)
+}
+
+fn usable(it: &Item) -> bool {
+    it.flags & (MF_SEPARATOR | 3) == 0
+}
+
+/// The commands of submenu `h` and its submenus.
+fn commands(m: &Menus, h: u32, out: &mut Vec<(&'static str, u32)>, depth: usize) {
+    for it in m.items.get(&h).into_iter().flatten().filter(|it| usable(it)) {
+        if it.flags & MF_POPUP == 0 {
+            out.push((intern(&label(&it.text)), it.id));
+        } else if depth < 8 {
+            commands(m, it.id, out, depth + 1);
+        }
+    }
+}
+
+/// An item's text as shown: without the mnemonic's `&` (`&&` is one) and the shortcut after a
+/// tab.
+fn label(text: &str) -> String {
+    let text = text.split('\t').next().unwrap_or("");
+    let mut out = String::new();
+    let mut amp = false;
+    for ch in text.chars() {
+        if ch == '&' && !amp {
+            amp = true;
+            continue;
+        }
+        amp = false;
+        out.push(ch);
+    }
+    out
+}
+
+/// The texts live as long as the program (the overlay's rows take `&'static str`), each once.
+fn intern(s: &str) -> &'static str {
+    static TEXTS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut t = TEXTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&have) = t.iter().find(|&&have| have == s) {
+        return have;
+    }
+    let s: &'static str = Box::leak(s.to_string().into_boxed_str());
+    t.push(s);
+    s
+}
+
 fn ret0(_: &mut Cpu) -> u32 {
     0
 }
@@ -323,7 +450,22 @@ pub const IMPORTS: &[Import] = &[
     ("GetMenuStringA", 5, get_menu_string),
     ("SetMenuItemBitmaps", 5, ret1),
     ("DrawMenuBar", 1, ret1),
+    ("SetMenu", 2, set_menu),
+    ("GetMenu", 1, get_menu),
     ("TrackPopupMenu", 7, ret0),
     ("GetSystemMenu", 2, ret0),
     ("GetMenuCheckMarkDimensions", 0, check_mark_dimensions),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::label;
+
+    #[test]
+    fn labels_lose_mnemonics_and_shortcuts() {
+        assert_eq!(label("&Resume"), "Resume");
+        assert_eq!(label("E&xit"), "Exit");
+        assert_eq!(label("Sound && Music"), "Sound & Music");
+        assert_eq!(label("&Open\tCtrl+O"), "Open");
+    }
+}

@@ -205,8 +205,13 @@ pub fn pump(wait: Duration) {
         }
         h.app.catch_cursor();
         scripted(&mut h.app.input);
-        // the settings menu: the game stands still while it is open, its clock too
+        // the game's menu bar (its pause) and the settings menu: the game stands still while
+        // one is open, its clock too
+        h.app.open_bar();
         h.app.options_input();
+        // player 1's Start (the pause): its state and the state the game got as a key; a menu
+        // takes it from the pad that works it
+        static START: Mutex<(bool, bool)> = Mutex::new((false, false));
         if h.app.options.is_some() {
             let clock = super::kernel32::guest_us();
             super::dinput::poll();
@@ -220,12 +225,17 @@ pub fn pump(wait: Duration) {
                 h.app.options_input();
                 held = h.app.options_pad(held);
             }
-            // the pad's presses were the menu's
+            // the pad's presses were the menu's, Start's too: held now (it closed the menu), it
+            // is no key for the game (only its going up is); let go of while the menu was open,
+            // the key the game got goes up now. Else the next Start would be no new press.
             super::dinput::forget_presses();
+            let held = super::dinput::current_pad(0).start();
+            let mut start = START.lock().unwrap();
+            start.0 = held;
+            start.1 |= held;
+            drop(start);
             super::kernel32::set_guest_us(clock);
         }
-        // player 1's Start (the pause); a menu takes it from the pad that works it
-        static START: Mutex<(bool, bool)> = Mutex::new((false, false));
         if let Some(down) = super::dinput::poll() {
             START.lock().unwrap().0 = down;
         }
@@ -267,6 +277,9 @@ pub fn pump(wait: Duration) {
         h.app.catch_cursor();
     });
 }
+
+/// A menu's command (the game's menu bar): wParam the command's id.
+const WM_COMMAND: u32 = 0x111;
 
 /// More buttons that take the pad's turn in the settings menu (X unbinds, LB/RB the page;
 /// `options_pad`), besides `dinput`'s menu buttons.
@@ -839,6 +852,9 @@ struct Job {
     shot: bool,
 }
 
+/// How often the window's thread drew into the window itself (`App::draw`).
+static WINDOW_DRAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The present thread's next picture, and whether it is drawing one.
 static PRESENTER: Mutex<(Option<Job>, bool)> = Mutex::new((None, false));
 static PRESENT_CV: std::sync::Condvar = std::sync::Condvar::new();
@@ -888,21 +904,26 @@ fn present_loop(parts: super::gl::SharedParts) {
     let mut sh = parts.make_current();
     // a picture shown without a screenshot (too soon after the last one): when it stays
     // (a title screen held for seconds after a burst of presents), it is shot later
-    let mut unshot: Option<super::gl::Look> = None;
+    // (its look, and the window's own drawings then: one since, e.g. a dialog over the paused
+    // game, is newer and was shot by the window's thread)
+    let mut unshot: Option<(super::gl::Look, u64)> = None;
     loop {
         let job = {
             let mut p = PRESENTER.lock().unwrap();
             if p.0.is_none() {
-                if let Some(look) = unshot.take() {
+                if let Some((look, drawn)) = unshot.take() {
                     p = PRESENT_CV.wait_timeout(p, SHOT_EVERY).unwrap().0;
                     if p.0.is_none() {
                         drop(p);
+                        if WINDOW_DRAWN.load(Ordering::Relaxed) != drawn {
+                            continue;
+                        }
                         if shot_due(false) {
                             if let Some((px, pw, ph)) = sh.shoot(&look) {
                                 write_shot(&px, pw, ph);
                             }
                         } else {
-                            unshot = Some(look);
+                            unshot = Some((look, drawn));
                         }
                         continue;
                     }
@@ -917,7 +938,8 @@ fn present_loop(parts: super::gl::SharedParts) {
         if let Some((px, pw, ph)) = sh.present(&job.look, job.fence, job.slot, job.shot) {
             write_shot(&px, pw, ph);
         }
-        unshot = (!job.shot && shot_path().is_some()).then_some(job.look);
+        unshot = (!job.shot && shot_path().is_some())
+            .then(|| (job.look, WINDOW_DRAWN.load(Ordering::Relaxed)));
         PRESENTER.lock().unwrap().1 = false;
         PRESENT_CV.notify_all();
     }
@@ -1308,7 +1330,8 @@ impl App {
                 i => i,
             };
             if m.input(&i, &mut actions).is_err() {
-                self.options = None;
+                let m = self.options.take();
+                self.left(m);
             }
         }
         self.input = rest;
@@ -1355,7 +1378,8 @@ impl App {
             }
         }
         if !open {
-            self.options = None;
+            let m = self.options.take();
+            self.left(m);
         }
         for a in actions {
             self.options_action(a);
@@ -1373,8 +1397,11 @@ impl App {
     }
 
     fn toggle_options(&mut self) {
-        if self.options.take().is_some() {
-            return;
+        match self.options.take() {
+            // over the game's menu bar: the settings, the bar again after them
+            Some(m) if m.is_bar() => super::menu::show_bar_again(),
+            Some(_) => return,
+            None => {}
         }
         let display = self
             .window
@@ -1390,6 +1417,58 @@ impl App {
             display,
             full,
         ));
+    }
+
+    /// The game's menu bar, once it sets one (`Game::menu_bar`), unless a menu or dialog is up.
+    fn open_bar(&mut self) {
+        use super::options::{Menu, Page, Row};
+        let crate::game::MenuBar::Shown { hidden, .. } = crate::game::game().menu_bar() else {
+            return;
+        };
+        if self.options.is_some() || super::dialog::any_open() {
+            return;
+        }
+        let Some((hwnd, menus)) = super::menu::new_bar() else {
+            return;
+        };
+        let pages: Vec<Page> = menus
+            .into_iter()
+            .map(|m| Page {
+                title: m.title,
+                rows: m
+                    .items
+                    .into_iter()
+                    .filter(|(_, id)| !hidden.contains(id))
+                    .map(|(text, id)| {
+                        Row::command(text, move || super::user32::post(hwnd, WM_COMMAND, id, 0))
+                    })
+                    .collect(),
+            })
+            .collect();
+        if pages.is_empty() {
+            return;
+        }
+        let m = Menu::bar(pages);
+        let px = m.render(crate::game::game().options_key());
+        self.options = Some(m);
+        self.set_overlay(Some(px));
+    }
+
+    /// A menu closed: the game's menu bar left without a command chooses its way back
+    /// (`MenuBar::Shown`), or shows again.
+    fn left(&mut self, m: Option<super::options::Menu>) {
+        use crate::game::MenuBar;
+        if !m.is_some_and(|m| m.is_bar() && !m.chosen()) {
+            return;
+        }
+        match crate::game::game().menu_bar() {
+            MenuBar::Shown { back: Some(id), .. } => {
+                if let Some(hwnd) = super::menu::bar_window() {
+                    super::user32::post(hwnd, WM_COMMAND, id, 0);
+                }
+            }
+            _ => super::menu::show_bar_again(),
+        }
     }
 
     fn options_action(&mut self, a: super::options::Action) {
@@ -1445,6 +1524,7 @@ impl App {
         let want_shot = shot_due(self.overlay_changed);
         self.unshot = !want_shot && shot_path().is_some();
         let mark = self.mark_shot.take();
+        WINDOW_DRAWN.fetch_add(1, Ordering::Relaxed);
         if let Some((px, w, h)) = gl.draw(size.width, size.height, want_shot || mark.is_some()) {
             if want_shot {
                 write_shot(&px, w, h);

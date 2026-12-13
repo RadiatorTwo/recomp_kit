@@ -61,6 +61,69 @@ pub enum PadStart {
     Nothing,
 }
 
+/// Whether the window shows the game's menu bar (`Game::menu_bar`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MenuBar {
+    /// not shown: the game draws its own screens (an MFC frame's menu)
+    Hidden,
+    /// shown as an overlay menu while the game has one set (its pause), its menus as pages;
+    /// Escape, the pad's B and Start choose `back` (none: the menu stays). The commands in
+    /// `hidden` are left out (a dialog that does not work here, replaced by the port's menu).
+    Shown {
+        back: Option<u32>,
+        hidden: &'static [u32],
+    },
+}
+
+/// The colours of our overlays (the game's dialogs, the settings menu, its menu bar), ARGB: a
+/// port gives its game's (`Game::palette`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Palette {
+    /// over the game around a menu
+    pub dim: u32,
+    pub panel: u32,
+    pub caption: u32,
+    pub edge: u32,
+    pub edge_hi: u32,
+    /// buttons and rows: at rest, under the mouse or chosen, pressed
+    pub face: u32,
+    pub face_hot: u32,
+    pub face_down: u32,
+    /// behind text fields and lists
+    pub well: u32,
+    pub text: u32,
+    pub text_off: u32,
+    /// check marks, arrows, "Press..."
+    pub mark: u32,
+    /// selected text and list rows
+    pub select: u32,
+    /// the gamepad's focus frame
+    pub focus: u32,
+    /// a shadow one pixel right and down of each text (0: none)
+    pub shadow: u32,
+}
+
+impl Palette {
+    /// Dark blue panels, light blue outlines, pale text.
+    pub const BLUE: Palette = Palette {
+        dim: 0x8000_0000,
+        panel: 0xf00a_1440,
+        caption: 0xff1c_3c9c,
+        edge: 0xff3c_64d2,
+        edge_hi: 0xff6a_9cff,
+        face: 0xff0c_1e5a,
+        face_hot: 0xff1a_3a9a,
+        face_down: 0xff2e_58c8,
+        well: 0xff05_0a28,
+        text: 0xffe8_f0ff,
+        text_off: 0xff8a_9aca,
+        mark: 0xff7f_d0ff,
+        select: 0xff2e_58c8,
+        focus: 0xffff_d040,
+        shadow: 0,
+    };
+}
+
 /// A game's own behaviour on top of the platform layer. Addresses are in the version that
 /// runs (`recomp::ver::Us::at`).
 pub trait Game: Sync {
@@ -157,6 +220,17 @@ pub trait Game: Sync {
     /// (while it waits for a control to assign, so Start can be assigned too).
     fn pad_start(&self) -> PadStart {
         PadStart::Escape
+    }
+
+    /// The colours of our overlays: the game's dialogs, the settings menu (F10), the menu bar.
+    fn palette(&self) -> Palette {
+        Palette::BLUE
+    }
+
+    /// Whether the window shows the menu bar the game sets on it (SetMenu): a game that pauses
+    /// into a window with a menu bar (Pandemonium) needs it, the player has no other way on.
+    fn menu_bar(&self) -> MenuBar {
+        MenuBar::Hidden
     }
 
     /// Whether a video plays (the pad's A is Space then: skips it).

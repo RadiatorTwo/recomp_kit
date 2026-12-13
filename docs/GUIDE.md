@@ -617,6 +617,16 @@ control as a picture when the game gives two atlases (`Game::pad_glyphs`: Xbox a
 PlayStation PNGs, the layout in its doc), else by name; `options::button_pictures()` chooses
 Auto (by player 1's pad), Xbox or PlayStation. The pictures are the game's own art: never
 official platform artwork.
+A game whose pause is its window's menu bar (SetMenu; Pandemonium: Game, Options, Password):
+the kit shows no menu bar, so after Escape the game waits for good. `Game::menu_bar` returns
+`MenuBar::Shown { back, hidden }`: while the game has a bar set, the window shows it as an
+overlay menu in the settings menu's look (its menus as pages, Left/Right between them, each
+command a `Row::command` that posts WM_COMMAND), by keys, mouse and pad; Escape, B and Start
+choose `back` (Resume). `hidden` leaves out commands whose dialog does not work here (one with
+the game's own control classes, which our dialogs show empty: OK would save empty values).
+The look of all overlays (the game's dialogs, F10, the menu bar, the pad's focus frame):
+`Game::palette`, a `Palette` of ARGB colours (default `Palette::BLUE`); measure the game's
+menu screen for it (rustemonium: violet panels, gold frames, magenta buttons, text shadow).
 
 ## 8g. The launcher
 

@@ -15,5 +15,5 @@ pub mod run;
 pub mod setup;
 pub mod splash;
 
-pub use game::{After, Cheat, DialogExt, Game, GlideExt, Identity, Menu, PadStart};
+pub use game::{After, Cheat, DialogExt, Game, GlideExt, Identity, Menu, MenuBar, PadStart, Palette};
 pub use run::run;

@@ -4,21 +4,11 @@
 use super::font::{FIRST, GLYPHS};
 use super::{Control, Dialog, Kind, OV_H, OV_W, ROW};
 
-const PANEL: u32 = 0xf40a_1440;
-const CAPTION: u32 = 0xf01c_3c9c;
-const EDGE: u32 = 0xff3c_64d2;
-const EDGE_HI: u32 = 0xff6a_9cff;
-const FACE: u32 = 0xff0c_1e5a;
-const FACE_HOT: u32 = 0xff1a_3a9a;
-const FACE_DOWN: u32 = 0xff2e_58c8;
-const WELL: u32 = 0xff05_0a28;
-const TEXT: u32 = 0xffe8_f0ff;
-const TEXT_OFF: u32 = 0xff5a_6a9a;
-const MARK: u32 = 0xff7f_d0ff;
-const SELECT: u32 = 0xff2e_58c8;
-/// the gamepad's focus frame
-const PAD: u32 = 0xffff_d040;
-const PAD_SOFT: u32 = 0x60ff_d040;
+
+/// The game's colours (`Game::palette`).
+fn pal() -> crate::game::Palette {
+    crate::game::game().palette()
+}
 
 struct Canvas {
     px: Vec<u32>,
@@ -85,7 +75,12 @@ impl Canvas {
             2 => r[2] - w,
             _ => r[0],
         };
-        self.text(x, (r[1] + r[3] - 8) / 2 + 1, s, c, r);
+        let y = (r[1] + r[3] - 8) / 2 + 1;
+        let shadow = pal().shadow;
+        if shadow != 0 {
+            self.text(x + 1, y + 1, s, shadow, r);
+        }
+        self.text(x, y, s, c, r);
     }
 }
 
@@ -141,13 +136,33 @@ fn typed_text(cv: &mut Canvas, r: [i32; 4], text: &str, focus: bool, whole: bool
     let w = text_width(text);
     let y = (r[1] + r[3] - 8) / 2;
     if focus && whole && !text.is_empty() {
-        cv.fill([t[0] - 1, y - 1, t[0] + w + 1, y + 10], SELECT);
+        cv.fill([t[0] - 1, y - 1, t[0] + w + 1, y + 10], pal().select);
     }
     cv.label(t, text, fg, 0);
     if focus && caret_phase() % 2 == 0 {
         let x = (t[0] + w + if text.is_empty() { 0 } else { 2 }).min(t[2] - 1);
-        cv.fill([x, y - 1, x + 1, y + 10], TEXT);
+        cv.fill([x, y - 1, x + 1, y + 10], pal().text);
     }
+}
+
+/// `r` wide enough for `w` pixels of text: grown right (left-aligned), left (right-aligned) or
+/// both ways (centred), not beyond `outer`.
+fn grown(r: [i32; 4], w: i32, align: u8, outer: [i32; 4]) -> [i32; 4] {
+    let more = w - (r[2] - r[0]);
+    if more <= 0 {
+        return r;
+    }
+    let (l, rt) = match align {
+        1 => (more / 2 + 1, more / 2 + 1),
+        2 => (more, 0),
+        _ => (0, more),
+    };
+    [
+        (r[0] - l).max(outer[0] + 2),
+        r[1],
+        (r[2] + rt).min(outer[2] - 2),
+        r[3],
+    ]
 }
 
 fn inset(r: [i32; 4], d: i32) -> [i32; 4] {
@@ -167,22 +182,22 @@ fn control(cv: &mut Canvas, d: &Dialog, k: usize) {
         return;
     }
     let r = c.rect;
-    let fg = if c.enabled { TEXT } else { TEXT_OFF };
+    let fg = if c.enabled { pal().text } else { pal().text_off };
     let text = plain(&c.text);
     let hot = d.hot == Some(k) && c.interactive();
     match &c.kind {
         Kind::Push { default } => {
             let face = if d.pressed == Some(k) && hot {
-                FACE_DOWN
+                pal().face_down
             } else if hot {
-                FACE_HOT
+                pal().face_hot
             } else {
-                FACE
+                pal().face
             };
             cv.fill(inset(r, 1), face);
-            cv.frame(r, if *default || hot { EDGE_HI } else { EDGE });
+            cv.frame(r, if *default || hot { pal().edge_hi } else { pal().edge });
             if *default {
-                cv.frame(inset(r, 1), EDGE);
+                cv.frame(inset(r, 1), pal().edge);
             }
             cv.label(inset(r, 2), &text, fg, 1);
         }
@@ -190,21 +205,21 @@ fn control(cv: &mut Canvas, d: &Dialog, k: usize) {
             let s = 9;
             let y = (r[1] + r[3] - s) / 2;
             let b = [r[0], y, r[0] + s, y + s];
-            cv.fill(b, WELL);
-            cv.frame(b, if hot { EDGE_HI } else { EDGE });
+            cv.fill(b, pal().well);
+            cv.frame(b, if hot { pal().edge_hi } else { pal().edge });
             if c.check != 0 {
                 if matches!(c.kind, Kind::Radio { .. }) {
-                    cv.fill([b[0] + 3, b[1] + 2, b[2] - 3, b[3] - 2], MARK);
-                    cv.fill([b[0] + 2, b[1] + 3, b[2] - 2, b[3] - 3], MARK);
+                    cv.fill([b[0] + 3, b[1] + 2, b[2] - 3, b[3] - 2], pal().mark);
+                    cv.fill([b[0] + 2, b[1] + 3, b[2] - 2, b[3] - 3], pal().mark);
                 } else {
-                    cv.fill(inset(b, 2), MARK);
+                    cv.fill(inset(b, 2), pal().mark);
                 }
             }
             cv.label([r[0] + s + 4, r[1], r[2], r[3]], &text, fg, 0);
         }
         Kind::Group => {
             let y = r[1] + 4;
-            cv.frame([r[0], y, r[2], r[3]], EDGE);
+            cv.frame([r[0], y, r[2], r[3]], pal().edge);
             if !text.is_empty() {
                 let w = text_width(&text);
                 cv.fill([r[0] + 6, r[1], r[0] + 10 + w, r[1] + 9], 0xff0a_1440);
@@ -218,14 +233,14 @@ fn control(cv: &mut Canvas, d: &Dialog, k: usize) {
                 cv.fill(
                     r,
                     if c.inverted {
-                        MARK
+                        pal().mark
                     } else if hot {
-                        FACE_HOT
+                        pal().face_hot
                     } else {
-                        WELL
+                        pal().well
                     },
                 );
-                cv.frame(r, if hot { EDGE_HI } else { EDGE });
+                cv.frame(r, if hot { pal().edge_hi } else { pal().edge });
                 t = [r[0] + 3, r[1], r[2] - 3, r[3]];
             }
             let align = match c.style & 0x1f {
@@ -233,20 +248,23 @@ fn control(cv: &mut Canvas, d: &Dialog, k: usize) {
                 2 => 2,
                 _ => 0,
             };
-            let fg = if c.inverted { WELL } else { fg };
+            let fg = if c.inverted { pal().well } else { fg };
             if c.style & 0x200 != 0 || boxed {
                 cv.label(t, &text, fg, align);
             } else {
-                // top-aligned, one line per line of text
+                // top-aligned, one line per line of text; our letters are wider than MS Sans
+                // Serif's: a line longer than its control grows out of it (as aligned), inside
+                // the dialog ("Off" in a control made for it)
                 for (n, line) in text.lines().enumerate() {
                     let y = t[1] + n as i32 * 9;
-                    cv.label([t[0], y, t[2], y + 9], line, fg, align);
+                    let lr = grown([t[0], y, t[2], y + 9], text_width(line), align, d.rect);
+                    cv.label(lr, line, fg, align);
                 }
             }
         }
         Kind::Edit { .. } => {
-            cv.fill(r, WELL);
-            cv.frame(r, if d.focus == Some(k) { EDGE_HI } else { EDGE });
+            cv.fill(r, pal().well);
+            cv.frame(r, if d.focus == Some(k) { pal().edge_hi } else { pal().edge });
             typed_text(
                 cv,
                 [r[0] + 1, r[1], r[2] - 1, r[3]],
@@ -257,8 +275,8 @@ fn control(cv: &mut Canvas, d: &Dialog, k: usize) {
             );
         }
         Kind::List { items, sel, top } => {
-            cv.fill(r, WELL);
-            cv.frame(r, EDGE);
+            cv.fill(r, pal().well);
+            cv.frame(r, pal().edge);
             rows(cv, inset(r, 1), items, *sel, *top, fg);
         }
         Kind::Combo {
@@ -269,19 +287,19 @@ fn control(cv: &mut Canvas, d: &Dialog, k: usize) {
             ..
         } => {
             let f = c.face();
-            cv.fill(inset(f, 1), if hot { FACE_HOT } else { FACE });
+            cv.fill(inset(f, 1), if hot { pal().face_hot } else { pal().face });
             cv.frame(
                 f,
                 if hot || d.focus == Some(k) {
-                    EDGE_HI
+                    pal().edge_hi
                 } else {
-                    EDGE
+                    pal().edge
                 },
             );
             if *edit {
                 // the text that can be typed: in a well, selected as a whole or with a caret
                 let w = [f[0] + 2, f[1] + 2, f[2] - 14, f[3] - 2];
-                cv.fill(w, WELL);
+                cv.fill(w, pal().well);
                 typed_text(cv, w, &c.text, d.focus == Some(k), *whole, fg);
             } else {
                 let t = items.get(*sel as usize).map_or("", |t| t.0.as_str());
@@ -295,12 +313,12 @@ fn control(cv: &mut Canvas, d: &Dialog, k: usize) {
         }
         Kind::Track { lo, hi, pos } => {
             let y = (r[1] + r[3]) / 2;
-            cv.fill([r[0] + 5, y - 1, r[2] - 5, y + 1], EDGE);
+            cv.fill([r[0] + 5, y - 1, r[2] - 5, y + 1], pal().edge);
             let w = (r[2] - r[0] - 10).max(1);
             let x = r[0] + 5 + (pos - lo) * w / (hi - lo).max(1);
             let t = [x - 3, r[1] + 2, x + 4, r[3] - 2];
-            cv.fill(t, if hot { FACE_DOWN } else { FACE_HOT });
-            cv.frame(t, EDGE_HI);
+            cv.fill(t, if hot { pal().face_down } else { pal().face_hot });
+            cv.frame(t, pal().edge_hi);
         }
         Kind::Other => {}
     }
@@ -315,7 +333,7 @@ fn rows(cv: &mut Canvas, r: [i32; 4], items: &[(String, u32)], sel: i32, top: i3
         }
         let row = [r[0], y, r[2], y + ROW];
         if n as i32 == sel {
-            cv.fill(row, SELECT);
+            cv.fill(row, pal().select);
         }
         cv.label([r[0] + 3, y, r[2] - 2, y + ROW], t, fg, 0);
     }
@@ -324,13 +342,13 @@ fn rows(cv: &mut Canvas, r: [i32; 4], items: &[(String, u32)], sel: i32, top: i3
 fn dialog(cv: &mut Canvas, d: &Dialog, above: bool) {
     let r = d.rect;
     // a dialog over another one hides it completely
-    cv.fill(r, if above { PANEL | 0xff00_0000 } else { PANEL });
-    cv.frame(r, EDGE_HI);
-    cv.frame(inset(r, 1), EDGE);
+    cv.fill(r, if above { pal().panel | 0xff00_0000 } else { pal().panel });
+    cv.frame(r, pal().edge_hi);
+    cv.frame(inset(r, 1), pal().edge);
     if d.caption {
         let bar = [r[0] + 2, r[1] + 2, r[2] - 2, r[1] + 14];
-        cv.fill(bar, CAPTION);
-        cv.label([bar[0] + 4, bar[1], bar[2], bar[3]], &d.title, TEXT, 0);
+        cv.fill(bar, pal().caption);
+        cv.label([bar[0] + 4, bar[1], bar[2], bar[3]], &d.title, pal().text, 0);
     }
     for k in 0..d.controls.len() {
         control(cv, d, k);
@@ -338,9 +356,9 @@ fn dialog(cv: &mut Canvas, d: &Dialog, above: bool) {
     // the control chosen by gamepad: a gold frame, as in the menu (`menupad`)
     if let Some(c) = d.pad.and_then(|k| d.controls.get(k)) {
         let f = c.face();
-        cv.frame(inset(f, -3), PAD_SOFT);
-        cv.frame(inset(f, -2), PAD);
-        cv.frame(inset(f, -1), PAD);
+        cv.frame(inset(f, -3), pal().focus & 0x00ff_ffff | 0x6000_0000);
+        cv.frame(inset(f, -2), pal().focus);
+        cv.frame(inset(f, -1), pal().focus);
     }
     // open combo lists go over everything
     for c in &d.controls {
@@ -352,8 +370,8 @@ fn dialog(cv: &mut Canvas, d: &Dialog, above: bool) {
         ) = (c.drop_rect(), &c.kind)
         {
             cv.fill(lr, 0xff05_0a28);
-            cv.frame(lr, EDGE_HI);
-            rows(cv, inset(lr, 1), items, *sel, *top, TEXT);
+            cv.frame(lr, pal().edge_hi);
+            rows(cv, inset(lr, 1), items, *sel, *top, pal().text);
         }
     }
 }

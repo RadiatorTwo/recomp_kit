@@ -9,6 +9,9 @@
 //! on a page's tab turns to it; on a value's left half back, else on. A binding row (`bind`)
 //! waits after Enter or a click for the key (or pad control, `pad`) to bind; Escape gives up,
 //! Delete or Backspace unbinds. A page longer than the panel scrolls, in smaller text.
+//!
+//! The same menu shows the game's menu bar (`Menu::bar`, `Game::menu_bar`): its menus are the
+//! pages (Left / Right too), a command row (`Row::command`) does its command and closes it.
 
 use super::dialog::font::{FIRST, GLYPHS};
 use super::dialog::{OV_H, OV_W};
@@ -46,6 +49,8 @@ pub enum Kind {
     WindowSize,
     /// a binding: its text, bind what was pressed, unbind
     Bind(Box<dyn Fn() -> String>, Box<dyn Fn(Bound)>, Box<dyn Fn()>),
+    /// a command: Enter or a click does it and closes the menu (the game's menu bar, `bar`)
+    Command(Box<dyn Fn()>),
 }
 
 /// What a binding row gets: a key (its DirectInput code) or a pad control (the game's
@@ -89,6 +94,17 @@ impl Row {
         }
     }
 
+    /// A command: Enter or a click does `run`, and the menu closes.
+    pub fn command(name: &'static str, run: impl Fn() + 'static) -> Row {
+        Row {
+            name,
+            note: "",
+            kind: Kind::Command(Box::new(run)),
+            run_only: true,
+            launcher_only: false,
+        }
+    }
+
     /// Off / On.
     pub fn on_off(
         name: &'static str,
@@ -126,7 +142,7 @@ impl Row {
                 display::fullscreen() as usize,
             )),
             Kind::WindowSize => Some(size_choices(display)),
-            Kind::Bind(..) => None,
+            Kind::Bind(..) | Kind::Command(_) => None,
         }
     }
 
@@ -140,7 +156,7 @@ impl Row {
                     display::remember_chosen(size);
                 }
             }
-            Kind::Bind(..) => {}
+            Kind::Bind(..) | Kind::Command(_) => {}
         }
     }
 }
@@ -524,6 +540,10 @@ pub struct Menu {
     top: usize,
     /// the binding row waiting for a key or pad control
     capture: Option<usize>,
+    /// the game's menu bar (`bar`), not the settings
+    bar: bool,
+    /// a command was chosen
+    chosen: bool,
 }
 
 impl Menu {
@@ -546,7 +566,28 @@ impl Menu {
             fullscreen,
             top: 0,
             capture: None,
+            bar: false,
+            chosen: false,
         }
+    }
+
+    /// The game's menu bar as a menu (`menu::new_bar`): its menus as pages of commands, the
+    /// last row Back.
+    pub fn bar(pages: Vec<Page>) -> Menu {
+        Menu {
+            bar: true,
+            ..Menu::new(pages, (u32::MAX, u32::MAX), false)
+        }
+    }
+
+    /// The game's menu bar (`bar`).
+    pub fn is_bar(&self) -> bool {
+        self.bar
+    }
+
+    /// A command was chosen (the menu closed for it).
+    pub fn chosen(&self) -> bool {
+        self.chosen
     }
 
     /// The rows of the page shown, and a Close row after them (its index: `rows.len()`).
@@ -568,7 +609,7 @@ impl Menu {
             Kind::Choice(get, _) => get(),
             Kind::Fullscreen => (vec!["Off".into(), "On".into()], self.fullscreen as usize),
             Kind::WindowSize => size_choices(self.display),
-            Kind::Bind(..) => (Vec::new(), 0),
+            Kind::Bind(..) | Kind::Command(_) => (Vec::new(), 0),
         }
     }
 
@@ -590,7 +631,7 @@ impl Menu {
                 Some(Action::Fullscreen(self.fullscreen))
             }
             Kind::WindowSize => Some(Action::Window(self.sizes()[i])),
-            Kind::Bind(..) => None,
+            Kind::Bind(..) | Kind::Command(_) => None,
         }
     }
 
@@ -600,6 +641,11 @@ impl Menu {
         match self.rows().get(k).map(|r| &r.kind) {
             None => return Err(()),
             Some(Kind::Bind(..)) => self.capture = Some(k),
+            Some(Kind::Command(run)) => {
+                run();
+                self.chosen = true;
+                return Err(());
+            }
             Some(_) => out.extend(self.change(k, d)),
         }
         Ok(())
@@ -692,6 +738,9 @@ impl Menu {
                 0x1b => return Err(()),
                 0x26 => self.select((self.sel + n - 1) % n),
                 0x28 => self.select((self.sel + 1) % n),
+                // the menu bar: left and right go from menu to menu
+                0x25 if self.bar => self.turn(-1),
+                0x27 if self.bar => self.turn(1),
                 0x25 => out.extend(self.change(self.sel, -1)),
                 0x27 => out.extend(self.change(self.sel, 1)),
                 0x21 => self.turn(-1),
@@ -726,20 +775,20 @@ impl Menu {
     /// The menu as ARGB pixels, `OV_W` x `OV_H`.
     pub fn render(&self, key: &str) -> Vec<u32> {
         let mut cv = Canvas {
-            px: vec![DIM; (OV_W * OV_H) as usize],
+            px: vec![pal().dim; (OV_W * OV_H) as usize],
         };
         let p = self.panel();
-        cv.fill(p, PANEL);
-        cv.frame(p, EDGE_HI);
-        cv.frame(inset(p, 1), EDGE);
+        cv.fill(p, pal().panel);
+        cv.frame(p, pal().edge_hi);
+        cv.frame(inset(p, 1), pal().edge);
         for (k, page) in self.pages.iter().enumerate() {
             let t = self.tab(k);
             let on = k == self.page;
-            cv.fill(t, if on { FACE_HOT } else { CAPTION });
+            cv.fill(t, if on { pal().face_hot } else { pal().caption });
             if on {
-                cv.frame(t, EDGE_HI);
+                cv.frame(t, pal().edge_hi);
             }
-            cv.label(t, page.title, if on { TEXT } else { TEXT_OFF }, 1, 2);
+            cv.label(t, page.title, if on { pal().text } else { pal().text_off }, 1, 2);
         }
         let rows = self.rows();
         let scale = self.scale();
@@ -749,38 +798,42 @@ impl Menu {
             };
             let sel = k == self.sel;
             if sel || self.hot == Some(k) {
-                cv.fill(rr, if sel { FACE_HOT } else { FACE });
+                cv.fill(rr, if sel { pal().face_hot } else { pal().face });
             }
             if sel {
-                cv.frame(rr, EDGE_HI);
+                cv.frame(rr, pal().edge_hi);
             }
             let Some(r) = rows.get(k) else {
-                cv.label(rr, "Close", TEXT, 1, scale);
+                cv.label(rr, if self.bar { "Back" } else { "Close" }, pal().text, 1, scale);
                 continue;
             };
-            cv.label([rr[0] + 12, rr[1], rr[2], rr[3]], r.name, TEXT, 0, scale);
+            if let Kind::Command(_) = &r.kind {
+                cv.label(rr, r.name, pal().text, 1, scale);
+                continue;
+            }
+            cv.label([rr[0] + 12, rr[1], rr[2], rr[3]], r.name, pal().text, 0, scale);
             let v = value_rect(rr);
             if let Kind::Bind(text, ..) = &r.kind {
                 if self.capture == Some(k) {
-                    cv.label(v, "Press...", MARK, 1, scale);
+                    cv.label(v, "Press...", pal().mark, 1, scale);
                 } else {
-                    cv.label(v, &text(), TEXT, 1, scale);
+                    cv.label(v, &text(), pal().text, 1, scale);
                 }
                 continue;
             }
             let (c, i) = self.choices(r);
-            cv.label(v, "<", MARK, 0, scale);
-            cv.label(v, ">", MARK, 2, scale);
+            cv.label(v, "<", pal().mark, 0, scale);
+            cv.label(v, ">", pal().mark, 2, scale);
             if let Some(t) = c.get(i) {
-                cv.label(v, t, TEXT, 1, scale);
+                cv.label(v, t, pal().text, 1, scale);
             }
         }
         // more rows above or below
         if self.top > 0 {
-            cv.label(self.list_edge(false), "^", MARK, 1, 1);
+            cv.label(self.list_edge(false), "^", pal().mark, 1, 1);
         }
         if self.top + self.shown() < self.count() {
-            cv.label(self.list_edge(true), "v", MARK, 1, 1);
+            cv.label(self.list_edge(true), "v", pal().mark, 1, 1);
         }
         let note = match rows.get(self.sel) {
             Some(Row {
@@ -791,9 +844,13 @@ impl Menu {
             Some(r) => r.note,
             None => "",
         };
-        cv.label([p[0], p[3] - 46, p[2], p[3] - 30], note, TEXT_OFF, 1, 1);
-        let help = format!("Arrows: choose and change   PgUp/PgDn: page   {key} or Esc: close");
-        cv.label([p[0], p[3] - 26, p[2], p[3] - 8], &help, TEXT_OFF, 1, 1);
+        cv.label([p[0], p[3] - 46, p[2], p[3] - 30], note, pal().text_off, 1, 1);
+        let help = if self.bar {
+            "Arrows: choose   PgUp/PgDn: menu   Enter: take   Esc: back".to_string()
+        } else {
+            format!("Arrows: choose and change   PgUp/PgDn: page   {key} or Esc: close")
+        };
+        cv.label([p[0], p[3] - 26, p[2], p[3] - 8], &help, pal().text_off, 1, 1);
         cv.px
     }
 
@@ -909,16 +966,11 @@ fn inset(r: [i32; 4], d: i32) -> [i32; 4] {
     [r[0] + d, r[1] + d, r[2] - d, r[3] - d]
 }
 
-const DIM: u32 = 0x8000_0000;
-const PANEL: u32 = 0xf00a_1440;
-const CAPTION: u32 = 0xff1c_3c9c;
-const EDGE: u32 = 0xff3c_64d2;
-const EDGE_HI: u32 = 0xff6a_9cff;
-const FACE: u32 = 0xff0c_1e5a;
-const FACE_HOT: u32 = 0xff1a_3a9a;
-const TEXT: u32 = 0xffe8_f0ff;
-const TEXT_OFF: u32 = 0xff8a_9aca;
-const MARK: u32 = 0xff7f_d0ff;
+
+/// The game's colours (`Game::palette`).
+fn pal() -> crate::game::Palette {
+    crate::game::game().palette()
+}
 
 struct Canvas {
     px: Vec<u32>,
@@ -1025,7 +1077,13 @@ impl Canvas {
             2 => r[2] - w,
             _ => r[0],
         };
-        self.text(x, (r[1] + r[3] - 8 * scale) / 2 + scale, s, c, scale);
+        let y = (r[1] + r[3] - 8 * scale) / 2 + scale;
+        // the shadow under letters (pad controls' pictures have none)
+        let shadow = pal().shadow;
+        if shadow != 0 && s.chars().all(|ch| pad_control(ch).is_none()) {
+            self.text(x + scale.max(1), y + scale.max(1), s, shadow, scale);
+        }
+        self.text(x, y, s, c, scale);
     }
 }
 

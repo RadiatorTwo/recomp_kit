@@ -1477,6 +1477,8 @@ fn message_box(c: &mut Cpu) -> u32 {
         .max()
         .unwrap_or(0)
         .max(buttons.len() as i32 * 56)
+        // the caption whole too (its bar: 4 pixels in, 2 from the edge)
+        .max(draw::text_width(&title) * 2 / 3 + 1)
         + 20;
     let th = lines.len() as i32 * 9;
     let mut items: Vec<Item> = lines

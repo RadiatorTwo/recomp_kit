@@ -1896,8 +1896,6 @@ pub const IMPORTS: &[Import] = &[
     ("ScreenToClient", 2, client_to_screen),
     // class values (icon, cursor, brush): none asked for matters
     ("GetClassLongA", 2, ret0),
-    ("SetMenu", 2, ret1),
-    ("GetMenu", 1, ret0),
     ("SetActiveWindow", 1, first_arg),
     ("SetForegroundWindow", 1, ret1),
     ("SetFocus", 1, set_focus),
