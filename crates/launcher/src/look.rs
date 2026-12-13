@@ -39,7 +39,12 @@ pub trait Look {
     fn panel(&self, painter: &Painter, rect: Rect) {
         let v = &painter.ctx().global_style().visuals;
         painter.rect_filled(rect, 6, v.faint_bg_color);
-        painter.rect_stroke(rect, 6, v.widgets.noninteractive.bg_stroke, StrokeKind::Inside);
+        painter.rect_stroke(
+            rect,
+            6,
+            v.widgets.noninteractive.bg_stroke,
+            StrokeKind::Inside,
+        );
     }
 
     /// A section's title inside a tab.
@@ -94,4 +99,3 @@ pub trait Look {
 pub struct Plain;
 
 impl Look for Plain {}
-

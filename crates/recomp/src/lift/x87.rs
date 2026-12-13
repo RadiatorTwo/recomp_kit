@@ -241,11 +241,15 @@ impl Lifter<'_, '_> {
         let s_trunc = self.b.ins().icmp_imm_u(IntCC::Equal, rc, 0xc00);
         let store_ok = self.b.ins().bor(s_near, s_trunc);
         let store_add = self.b.ins().select(s_near, half, zero);
-        for (var, v) in self
-            .mode_vars
-            .into_iter()
-            .zip([usual, near_or_trunc, add, near, chop, store_ok, store_add])
-        {
+        for (var, v) in self.mode_vars.into_iter().zip([
+            usual,
+            near_or_trunc,
+            add,
+            near,
+            chop,
+            store_ok,
+            store_add,
+        ]) {
             self.b.def_var(var, v);
         }
     }
@@ -540,10 +544,7 @@ impl Lifter<'_, '_> {
         let eb = self.b.ins().bitcast(I64, mf(), e);
         // e against the sign of s: the exact result is nearer zero
         let signs = self.b.ins().bxor(bits, eb);
-        let nearer = self
-            .b
-            .ins()
-            .icmp_imm_u(IntCC::SignedLessThan, signs, 0);
+        let nearer = self.b.ins().icmp_imm_u(IntCC::SignedLessThan, signs, 0);
         let not_exact = self.b.ins().bnot(exact);
         let down = self.b.ins().band(nearer, not_exact);
         let one = self.b.ins().uextend(I64, down);
@@ -867,7 +868,11 @@ impl Lifter<'_, '_> {
             .ins()
             .icmp_imm_u(IntCC::SignedGreaterThanOrEqual, signs, 0);
         // (a store rounds to 24 bits whatever the precision control)
-        let mask = if matches!(op, FpuOp::Round) { 0xc00 } else { 0xf00 };
+        let mask = if matches!(op, FpuOp::Round) {
+            0xc00
+        } else {
+            0xf00
+        };
         let pcrc = self.b.ins().band_imm_u(cw, mask);
         let trunc = self.b.ins().icmp_imm_u(IntCC::Equal, pcrc, 0xc00);
         let near = self.b.ins().icmp_imm_u(IntCC::Equal, pcrc, 0);

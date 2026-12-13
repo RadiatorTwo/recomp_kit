@@ -30,7 +30,9 @@ impl Setting {
             return e == 1;
         }
         // no game folder, no registry (the Linux start window draws with the game's GL code)
-        let env = (!self.env.is_empty()).then(|| recomp::config::env(self.env)).flatten();
+        let env = (!self.env.is_empty())
+            .then(|| recomp::config::env(self.env))
+            .flatten();
         if !super::has_game_dir() && env.is_none() {
             return self.default;
         }

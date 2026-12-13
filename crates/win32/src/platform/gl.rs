@@ -824,7 +824,10 @@ fn note_swap(t: std::time::Instant) {
     };
     let nominal = 1.0 / hz;
     let mut g = GRID.lock().unwrap();
-    if let Some(gr) = g.as_mut().filter(|gr| (gr.every / nominal - 1.0).abs() < 0.03) {
+    if let Some(gr) = g
+        .as_mut()
+        .filter(|gr| (gr.every / nominal - 1.0).abs() < 0.03)
+    {
         let x = t.saturating_duration_since(gr.at).as_secs_f64() / gr.every;
         let (k, r) = (x.round(), x - x.round());
         if k >= 1.0 && r.abs() < 0.25 {

@@ -150,7 +150,11 @@ fn convert_px(v: u32, from: u32, to: u32) -> u32 {
     if from == to || from == 8 || to == 8 {
         return v;
     }
-    let rgb = if from == 16 { to_rgb(v as u16) } else { v & 0xff_ffff };
+    let rgb = if from == 16 {
+        to_rgb(v as u16)
+    } else {
+        v & 0xff_ffff
+    };
     if to == 16 { from_rgb(rgb) as u32 } else { rgb }
 }
 
@@ -746,7 +750,11 @@ fn copy(dst: &Surface, src: &Surface, dr: [i32; 4], sr: [i32; 4], key: Option<(u
                 continue;
             }
             let da = dst.pixels + (dr[1] + y) as u32 * dst.pitch;
-            write_px(da + dx as u32 * dbytes, dst.bpp, convert_px(v, src.bpp, dst.bpp));
+            write_px(
+                da + dx as u32 * dbytes,
+                dst.bpp,
+                convert_px(v, src.bpp, dst.bpp),
+            );
         }
     }
 }

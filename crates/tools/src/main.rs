@@ -63,7 +63,8 @@ fn load(args: &[String]) -> (Image, Vec<(u32, u32, String)>) {
     let mut img = Image::load(Path::new(p.get(1).expect("path to the EXE"))).unwrap();
     for w in args.windows(2).filter(|w| w[0] == "--code") {
         let (lo, hi) = w[1].split_once(':').expect("--code <start>:<end>");
-        img.mark_code(hex(lo), hex(hi)).unwrap_or_else(|e| panic!("{e}"));
+        img.mark_code(hex(lo), hex(hi))
+            .unwrap_or_else(|e| panic!("{e}"));
     }
     if let Some(s) = opt(args, "--symbols") {
         recomp::image::set_symbols(Box::leak(
@@ -187,7 +188,12 @@ fn simd(args: &[String]) {
             if i.mnemonic() == Mnemonic::Cpuid {
                 println!("cpuid at {a:#x} in {}", f.name);
             }
-            let feats: Vec<_> = i.cpuid_features().iter().copied().filter(|&f| vector(f)).collect();
+            let feats: Vec<_> = i
+                .cpuid_features()
+                .iter()
+                .copied()
+                .filter(|&f| vector(f))
+                .collect();
             if feats.is_empty() {
                 continue;
             }
@@ -201,7 +207,11 @@ fn simd(args: &[String]) {
     }
     for (feat, (n, fns)) in &by {
         let some: Vec<String> = fns.iter().take(8).map(|a| format!("{a:#x}")).collect();
-        println!("{feat:<24} {n:>6} instructions in {:>4} functions  {}", fns.len(), some.join(" "));
+        println!(
+            "{feat:<24} {n:>6} instructions in {:>4} functions  {}",
+            fns.len(),
+            some.join(" ")
+        );
     }
     println!("{unsupported} of them not lifted yet");
 }

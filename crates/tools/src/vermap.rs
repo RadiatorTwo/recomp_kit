@@ -112,7 +112,10 @@ pub(crate) fn decode_range(img: &Image, lo: u32, hi: u32) -> Vec<Ins> {
         let thunk = import.is_some() && i.flow_control() == FlowControl::IndirectBranch;
         // FNV-1a of the masked bytes (and the import's name)
         let mut h = 0xcbf29ce484222325u64;
-        for x in b.into_iter().chain(import.into_iter().flat_map(|n| n.bytes())) {
+        for x in b
+            .into_iter()
+            .chain(import.into_iter().flat_map(|n| n.bytes()))
+        {
             h = (h ^ x as u64).wrapping_mul(0x100000001b3);
         }
         out.push(Ins {
@@ -217,7 +220,11 @@ pub fn run(a: &[String]) {
     }
     // thunks by the import they jump to: their tables' order differs between builds (POD's
     // MMX build), and a run's delta would put a reference thunk on another function's
-    let theirs: BTreeMap<u64, u32> = g.iter().filter(|x| x.thunk).map(|x| (x.key, x.ip)).collect();
+    let theirs: BTreeMap<u64, u32> = g
+        .iter()
+        .filter(|x| x.thunk)
+        .map(|x| (x.key, x.ip))
+        .collect();
     for x in u.iter().filter(|x| x.thunk) {
         match theirs.get(&x.key) {
             Some(&ip) => {
@@ -280,13 +287,19 @@ pub fn run(a: &[String]) {
     // --check <file>: how each address a port uses (hex numbers anywhere in the file, e.g. its
     // sources without comments) maps: code on a matched instruction, data its code uses with
     // one delta, or only by the run around it (to look at)
-    if let Some(p) = a.iter().position(|x| x == "--check").and_then(|k| a.get(k + 1)) {
+    if let Some(p) = a
+        .iter()
+        .position(|x| x == "--check")
+        .and_then(|k| a.get(k + 1))
+    {
         let src = std::fs::read_to_string(p).expect("--check file");
         let matched: std::collections::HashSet<u32> =
             pairs.iter().chain(&subst).map(|&(i, _)| u[i].ip).collect();
         let mut seen = std::collections::BTreeSet::new();
         for w in src.split(|c: char| !c.is_ascii_alphanumeric()) {
-            let v = w.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok());
+            let v = w
+                .strip_prefix("0x")
+                .and_then(|h| u32::from_str_radix(h, 16).ok());
             if let Some(v) = v.filter(|&v| in_image(v) && v >= us.base + 0x1000) {
                 seen.insert(v);
             }
@@ -296,7 +309,11 @@ pub fn run(a: &[String]) {
             let table = if v < text_end { &code } else { &refs };
             let delta = table.range(..=v).next_back().map(|e| *e.1);
             let kind = if (text_start..text_end).contains(&v) {
-                if matched.contains(&v) { "code matched" } else { "code UNMATCHED" }
+                if matched.contains(&v) {
+                    "code matched"
+                } else {
+                    "code UNMATCHED"
+                }
             } else {
                 match data.get(&v) {
                     Some(ds) if ds.len() == 1 => "data referenced",

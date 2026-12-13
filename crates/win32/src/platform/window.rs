@@ -1166,7 +1166,9 @@ fn display() -> (Option<f64>, bool) {
         let main = m.is_some() && m == w.primary_monitor();
         (m.and_then(|m| m.refresh_rate_millihertz()), main)
     });
-    let hz = hz.filter(|&mhz| mhz >= 20_000).map(|mhz| mhz as f64 / 1000.0);
+    let hz = hz
+        .filter(|&mhz| mhz >= 20_000)
+        .map(|mhz| mhz as f64 / 1000.0);
     if last.is_none_or(|(_, old, was)| old != hz || was != main) {
         log!(
             "display: refresh rate {}{}",

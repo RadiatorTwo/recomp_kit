@@ -151,7 +151,10 @@ pub fn install_image(image: &Path, root: &Path) -> Result<PathBuf, String> {
 /// The image file that holds the file system: a .cue sheet's first file (its data track),
 /// else the image itself.
 fn data_track(image: &Path) -> PathBuf {
-    if !image.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue")) {
+    if !image
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+    {
         return image.to_path_buf();
     }
     let dir = image.parent().unwrap_or(Path::new("."));
@@ -181,7 +184,11 @@ pub fn music(root: &Path, image: Option<&Path>) {
     }
     let chosen = image.and_then(|i| {
         let cue = i.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue")) && i.is_file();
-        if cue { Some(i.to_path_buf()) } else { crate::music::find_cue(i.parent()?, 0) }
+        if cue {
+            Some(i.to_path_buf())
+        } else {
+            crate::music::find_cue(i.parent()?, 0)
+        }
     });
     let Some(cue) = chosen
         .or_else(|| crate::music::find_cue(root, 6))
@@ -191,7 +198,8 @@ pub fn music(root: &Path, image: Option<&Path>) {
         return;
     };
     eprintln!("setup: taking the music from {}", cue.display());
-    let progress = |n| crate::splash::status(&format!("Taking the music from the CD image... {n}%"));
+    let progress =
+        |n| crate::splash::status(&format!("Taking the music from the CD image... {n}%"));
     if let Err(e) = crate::music::extract(&cue, &dir, &progress) {
         eprintln!("setup: the music: {e}");
     }
@@ -202,7 +210,10 @@ pub fn installed(root: &Path) -> Option<PathBuf> {
     let game = root.join(folder());
     let exe = game.join(named(&game, id().exe)?);
     check(&exe).ok()?;
-    id().required.iter().all(|n| named(&game, n).is_some()).then_some(exe)
+    id().required
+        .iter()
+        .all(|n| named(&game, n).is_some())
+        .then_some(exe)
 }
 
 /// Take the game from a CD image (in `root` or next to our program) or from a copied CD's

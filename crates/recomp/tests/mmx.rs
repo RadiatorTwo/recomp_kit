@@ -85,10 +85,10 @@ macro_rules! binary {
 
 binary!(
     paddb, paddw, paddd, paddq, psubb, psubw, psubd, psubq, paddsb, paddsw, paddusb, paddusw,
-    psubsb, psubsw, psubusb, psubusw, pmullw, pmulhw, pmulhuw, pmuludq, pmaddwd, pand, pandn,
-    por, pxor, pcmpeqb, pcmpeqw, pcmpeqd, pcmpgtb, pcmpgtw, pcmpgtd, packsswb, packssdw,
-    packuswb, punpckhbw, punpckhwd, punpckhdq, pavgb, pavgw, pminub, pmaxub, pminsw, pmaxsw,
-    psadbw, psllw, pslld, psllq, psrlw, psrld, psrlq, psraw, psrad,
+    psubsb, psubsw, psubusb, psubusw, pmullw, pmulhw, pmulhuw, pmuludq, pmaddwd, pand, pandn, por,
+    pxor, pcmpeqb, pcmpeqw, pcmpeqd, pcmpgtb, pcmpgtw, pcmpgtd, packsswb, packssdw, packuswb,
+    punpckhbw, punpckhwd, punpckhdq, pavgb, pavgw, pminub, pmaxub, pminsw, pmaxsw, psadbw, psllw,
+    pslld, psllq, psrlw, psrld, psrlq, psraw, psrad,
 );
 
 /// The low unpacks read 32 bits of memory.
@@ -299,7 +299,11 @@ fn mmx() {
                 put(&g, a, b);
                 g.call(at, &[]);
                 // the low unpacks' memory form reads only B's low 32 bits
-                let want = if low && form == "memory" { h(a, b & 0xffff_ffff) } else { want };
+                let want = if low && form == "memory" {
+                    h(a, b & 0xffff_ffff)
+                } else {
+                    want
+                };
                 assert_eq!(
                     out(&g),
                     want,

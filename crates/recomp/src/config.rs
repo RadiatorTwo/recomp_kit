@@ -12,11 +12,13 @@ pub fn arg_name(name: &str) -> String {
 /// No environment variable is read.
 pub fn env(name: &str) -> Option<String> {
     let want = arg_name(name);
-    std::env::args().skip(1).find_map(|a| match a.split_once('=') {
-        Some((k, v)) if k == want => Some(v.to_string()),
-        None if a == want => Some("1".to_string()),
-        _ => None,
-    })
+    std::env::args()
+        .skip(1)
+        .find_map(|a| match a.split_once('=') {
+            Some((k, v)) if k == want => Some(v.to_string()),
+            None if a == want => Some("1".to_string()),
+            _ => None,
+        })
 }
 
 /// The first command-line argument that is not an option (`--...`): the EXE's path, if given.

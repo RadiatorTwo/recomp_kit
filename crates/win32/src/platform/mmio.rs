@@ -66,7 +66,14 @@ fn mmio_open(c: &mut Cpu) -> u32 {
     };
     let mut t = files();
     let h = t.keys().next_back().map_or(0x4d00, |k| k + 4);
-    t.insert(h, File { f, buf: 0, buf_at: 0 });
+    t.insert(
+        h,
+        File {
+            f,
+            buf: 0,
+            buf_at: 0,
+        },
+    );
     h
 }
 

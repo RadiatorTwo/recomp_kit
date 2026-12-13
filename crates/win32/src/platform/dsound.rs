@@ -461,8 +461,6 @@ pub fn stream_stop() {
     }
 }
 
-
-
 /// For a savestate's fingerprint (`savestate.rs`): the buffers' guest addresses.
 pub fn buffers() -> Vec<u32> {
     mixer().voices.keys().copied().collect()

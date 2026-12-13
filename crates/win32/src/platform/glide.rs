@@ -1983,7 +1983,8 @@ impl Glide {
                 ..s
             } == self.state;
             if blend_only && !self.batch.is_empty() {
-                self.parts.push((self.batch.len() / VERTEX, self.state.blend));
+                self.parts
+                    .push((self.batch.len() / VERTEX, self.state.blend));
             } else {
                 self.flush(gl);
             }
@@ -2006,7 +2007,10 @@ impl Glide {
         if self.hud.is_some() {
             self.place_hud(gl, verts);
         }
-        let once = self.tex.and_then(|a| self.textures.get(&a)).is_some_and(|t| t.once);
+        let once = self
+            .tex
+            .and_then(|a| self.textures.get(&a))
+            .is_some_and(|t| t.once);
         self.set(gl, |s| s.once = once);
         if mode != self.batch_mode {
             self.flush(gl);
@@ -2065,7 +2069,10 @@ impl Glide {
         let flip = self.lower_left.then_some(self.space.1 as f32);
         let ext = crate::game::game().glide();
         let xy = |v: u32| {
-            let (x, y) = (unsnap(f32::from_bits(m.rd32(v))), unsnap(f32::from_bits(m.rd32(v + 4))));
+            let (x, y) = (
+                unsnap(f32::from_bits(m.rd32(v))),
+                unsnap(f32::from_bits(m.rd32(v + 4))),
+            );
             // the game's own place for the vertex (one more precise than Glide got)
             let (x, y) = ext
                 .and_then(|e| e.vertex(x, y, f32::from_bits(m.rd32(v + 0x20))))

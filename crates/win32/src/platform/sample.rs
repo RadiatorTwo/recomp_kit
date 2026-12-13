@@ -205,7 +205,9 @@ fn sample(h: windows_sys::Win32::Foundation::HANDLE) {
                 // every sample's name since the start, for symbolising our own addresses
                 // against the link map; with `<PREFIX>_SAMPLE_FROM=<s>` only the windows from
                 // that many seconds on (a race, not the menus), and their frame rates
-                let from: u64 = recomp::config::env("SAMPLE_FROM").and_then(|s| s.parse().ok()).unwrap_or(0);
+                let from: u64 = recomp::config::env("SAMPLE_FROM")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
                 if started.elapsed().as_secs() >= from {
                     for (k, n) in &v {
                         *all.entry(k.clone()).or_default() += *n as u64;
@@ -213,7 +215,10 @@ fn sample(h: windows_sys::Win32::Foundation::HANDLE) {
                     windows.push(summary);
                     let mut a: Vec<_> = all.iter().collect();
                     a.sort_unstable_by(|x, y| y.1.cmp(x.1));
-                    let mut text = windows.iter().map(|w| format!("# {w}\n")).collect::<String>();
+                    let mut text = windows
+                        .iter()
+                        .map(|w| format!("# {w}\n"))
+                        .collect::<String>();
                     text.extend(a.iter().map(|(k, n)| format!("{n} {k}\n")));
                     let _ = std::fs::write(path, text);
                 }

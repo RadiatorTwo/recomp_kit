@@ -71,7 +71,6 @@ macro_rules! pad_log {
     ($($t:tt)*) => { if trace() { log!("pad: {}", format!($($t)*)) } };
 }
 
-
 // ---- pad state --------------------------------------------------------------------------------
 
 /// One pad as the game sees it: left and right sticks (-1...1, y down), our DirectInput
@@ -129,7 +128,11 @@ pub fn pad_choices() -> (Vec<(String, usize)>, [Option<usize>; 2]) {
         .iter()
         .filter_map(|p| {
             let id = p.id?;
-            let shown = if id >= HID_IDS { id - HID_IDS + 1 } else { id + 1 };
+            let shown = if id >= HID_IDS {
+                id - HID_IDS + 1
+            } else {
+                id + 1
+            };
             Some((format!("{} ({shown})", p.name), id))
         })
         .collect();
@@ -171,9 +174,16 @@ fn assigned(
 
 fn sony_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    ["sony", "playstation", "dualshock", "dualsense", "ps5 controller", "ps4 controller"]
-        .iter()
-        .any(|part| name.contains(part))
+    [
+        "sony",
+        "playstation",
+        "dualshock",
+        "dualsense",
+        "ps5 controller",
+        "ps4 controller",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
 }
 
 /// Steam Input shows a PlayStation pad twice: as itself and as Steam's virtual pad. With
@@ -202,7 +212,10 @@ fn swap_pads<T>(pads: &mut [T], swapped: bool) {
 fn trace_devices(detected: &[(Option<usize>, String, bool)], active: &[Entry]) {
     type Devices = Vec<(Option<usize>, String, bool)>;
     static LAST: Mutex<Option<(Devices, Devices)>> = Mutex::new(None);
-    let active: Devices = active.iter().map(|e| (e.id, e.name.clone(), e.sony)).collect();
+    let active: Devices = active
+        .iter()
+        .map(|e| (e.id, e.name.clone(), e.sony))
+        .collect();
     let current = (detected.to_vec(), active);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if last.as_ref() != Some(&current) {
@@ -217,12 +230,25 @@ fn trace_states(pads: &[Entry]) {
     static SEEN: Mutex<Seen> = Mutex::new(Vec::new());
     let current: Seen = pads
         .iter()
-        .map(|e| (e.id, e.pad.buttons, e.pad.start, e.pad.stick.map(|v| (v * 2.0).round() as i8)))
+        .map(|e| {
+            (
+                e.id,
+                e.pad.buttons,
+                e.pad.start,
+                e.pad.stick.map(|v| (v * 2.0).round() as i8),
+            )
+        })
         .collect();
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if *seen != current {
         for e in current.iter().filter(|e| !seen.contains(e)) {
-            log!("pad: state {:?} buttons {:#06x} start {} sticks x2 {:?}", e.0, e.1, e.2, e.3);
+            log!(
+                "pad: state {:?} buttons {:#06x} start {} sticks x2 {:?}",
+                e.0,
+                e.1,
+                e.2,
+                e.3
+            );
         }
         *seen = current;
     }
@@ -657,7 +683,10 @@ fn gilrs_rumble(id: usize, weak: u8, strong: u8) {
                 let made = GILRS.with(|g| {
                     let mut g = g.borrow_mut();
                     let g = g.as_mut()?.as_mut()?;
-                    let gid = g.gamepads().find(|(i, _)| usize::from(*i) == id).map(|(i, _)| i)?;
+                    let gid = g
+                        .gamepads()
+                        .find(|(i, _)| usize::from(*i) == id)
+                        .map(|(i, _)| i)?;
                     if !g.gamepad(gid).is_ff_supported() {
                         pad_log!("no force feedback: {}", g.gamepad(gid).name());
                         return None;
@@ -677,8 +706,12 @@ fn gilrs_rumble(id: usize, weak: u8, strong: u8) {
                         Some(e)
                     };
                     Some([
-                        make(BaseEffectType::Strong { magnitude: u16::MAX })?,
-                        make(BaseEffectType::Weak { magnitude: u16::MAX })?,
+                        make(BaseEffectType::Strong {
+                            magnitude: u16::MAX,
+                        })?,
+                        make(BaseEffectType::Weak {
+                            magnitude: u16::MAX,
+                        })?,
                     ])
                 });
                 fx.push((id, made, (0, 0)));
@@ -733,7 +766,9 @@ fn behind(
     if as_one && choices[player].is_none() {
         return (0..pads.len()).collect();
     }
-    assigned(pads, player, choices, share_single).into_iter().collect()
+    assigned(pads, player, choices, share_single)
+        .into_iter()
+        .collect()
 }
 
 /// The connected pads behind the game's pad n. The game always sees two pads (`enum_devices`),
@@ -1146,8 +1181,7 @@ pub fn player_pad(p: u32) -> Option<Pad> {
 /// Whether player p's pad is a PlayStation pad (its button pictures, `options`).
 pub fn player_is_sony(p: usize) -> bool {
     let pads = PADS.lock().unwrap();
-    p < 2
-        && assigned(&pads, p, *PLAYER_DEVICES.lock().unwrap(), true).is_some_and(|k| pads[k].sony)
+    p < 2 && assigned(&pads, p, *PLAYER_DEVICES.lock().unwrap(), true).is_some_and(|k| pads[k].sony)
 }
 
 pub const IMPORTS: &[Import] = &[("DirectInputCreateA", 4, direct_input_create)];
@@ -1703,11 +1737,21 @@ mod tests {
     use super::*;
 
     fn entry(id: Option<usize>, pad: Pad, sony: bool) -> Entry {
-        Entry { pad, pressed: 0, id, name: String::new(), sony }
+        Entry {
+            pad,
+            pressed: 0,
+            id,
+            name: String::new(),
+            sony,
+        }
     }
 
     fn held(buttons: u32, x: f32) -> Pad {
-        Pad { buttons, stick: [x, 0.0, 0.0, 0.0], ..Pad::default() }
+        Pad {
+            buttons,
+            stick: [x, 0.0, 0.0, 0.0],
+            ..Pad::default()
+        }
     }
 
     #[test]
@@ -1734,12 +1778,28 @@ mod tests {
         assert_eq!(behind(&pads, 1, [None, None], true, true), vec![0, 1, 2]);
         // a pad chosen in the menu stays the player's only one
         assert_eq!(behind(&pads, 0, [Some(9), None], true, true), vec![2]);
-        assert_eq!(behind(&pads, 0, [Some(DISABLED), None], true, true), Vec::<usize>::new());
+        assert_eq!(
+            behind(&pads, 0, [Some(DISABLED), None], true, true),
+            Vec::<usize>::new()
+        );
         assert_eq!(behind(&pads, 0, [None, None], false, true), vec![0]);
-        assert_eq!(behind(&pads[..0], 0, [None, None], true, true), Vec::<usize>::new());
+        assert_eq!(
+            behind(&pads[..0], 0, [None, None], true, true),
+            Vec::<usize>::new()
+        );
         // buttons from any, each stick and trigger from the pad that has it furthest
-        let a = Pad { buttons: 1, stick: [0.3, 0.0, 0.0, -0.9], triggers: [0.2, 0.0], start: false };
-        let b = Pad { buttons: 4, stick: [-0.5, 0.5, 0.1, 0.0], triggers: [0.0, 0.7], start: true };
+        let a = Pad {
+            buttons: 1,
+            stick: [0.3, 0.0, 0.0, -0.9],
+            triggers: [0.2, 0.0],
+            start: false,
+        };
+        let b = Pad {
+            buttons: 4,
+            stick: [-0.5, 0.5, 0.1, 0.0],
+            triggers: [0.0, 0.7],
+            start: true,
+        };
         let p = together([&a, &b]);
         assert_eq!(p.buttons, 5);
         assert!(p.start);
@@ -1758,7 +1818,10 @@ mod tests {
         filter_steam_duplicates(&mut mixed, false);
         assert_eq!(mixed.len(), 3);
         filter_steam_duplicates(&mut mixed, true);
-        assert_eq!(mixed.iter().map(|e| e.id).collect::<Vec<_>>(), [Some(2), None]);
+        assert_eq!(
+            mixed.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [Some(2), None]
+        );
         let mut sony = vec![entry(Some(1), Pad::default(), true)];
         filter_steam_duplicates(&mut sony, true);
         assert_eq!(sony.len(), 1);
@@ -1781,7 +1844,10 @@ mod tests {
     #[test]
     fn one_pad_works_the_menus() {
         let mut owner = None;
-        let mut pads = [entry(Some(4), held(1 << 3, 0.0), false), entry(Some(7), held(1 << 2, 0.9), false)];
+        let mut pads = [
+            entry(Some(4), held(1 << 3, 0.0), false),
+            entry(Some(7), held(1 << 2, 0.9), false),
+        ];
         assert_eq!(menu_pad(&pads, &mut owner, 0).buttons, 1 << 3);
         pads.swap(0, 1);
         assert_eq!(menu_pad(&pads, &mut owner, 0).buttons, 1 << 3);
@@ -1797,7 +1863,10 @@ mod tests {
     #[test]
     fn menu_stick_hysteresis_and_extra_buttons() {
         let mut owner = None;
-        let mut pads = [entry(None, held(0, 0.49), false), entry(Some(7), held(0, 0.0), false)];
+        let mut pads = [
+            entry(None, held(0, 0.49), false),
+            entry(Some(7), held(0, 0.0), false),
+        ];
         assert_eq!(menu_pad(&pads, &mut owner, 0).stick[0], 0.0);
         pads[0].pad.stick[0] = 0.6;
         pads[1].pad.buttons = 1 << 3;
@@ -1819,7 +1888,14 @@ mod tests {
         let mut owner = None;
         let mut pads = [
             entry(Some(1), held(1 << 3, 0.0), false),
-            entry(Some(2), Pad { start: true, ..Pad::default() }, false),
+            entry(
+                Some(2),
+                Pad {
+                    start: true,
+                    ..Pad::default()
+                },
+                false,
+            ),
         ];
         assert!(!menu_pad(&pads, &mut owner, 0).start);
         pads[0].pad.buttons = 0;

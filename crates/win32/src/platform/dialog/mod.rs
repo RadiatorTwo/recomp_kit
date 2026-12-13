@@ -1521,8 +1521,13 @@ fn get_next_dlg_group_item(c: &mut Cpu) -> u32 {
     with(h, |d, k| {
         let Some(k) = k else { return h };
         let cs = &d.controls;
-        let start = (0..=k).rev().find(|&i| cs[i].style & WS_GROUP != 0).unwrap_or(0);
-        let end = (k + 1..cs.len()).find(|&i| cs[i].style & WS_GROUP != 0).unwrap_or(cs.len());
+        let start = (0..=k)
+            .rev()
+            .find(|&i| cs[i].style & WS_GROUP != 0)
+            .unwrap_or(0);
+        let end = (k + 1..cs.len())
+            .find(|&i| cs[i].style & WS_GROUP != 0)
+            .unwrap_or(cs.len());
         let n = end - start;
         (1..n)
             .map(|s| start + (k - start + if back { n - s } else { s }) % n)

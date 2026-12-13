@@ -242,7 +242,12 @@ impl Program {
             };
             let blob = code.img.read(s.va, s.rsize as usize).unwrap_or_default();
             for k in (0..blob.len().saturating_sub(3)).step_by(step) {
-                take(u32::from_le_bytes([blob[k], blob[k + 1], blob[k + 2], blob[k + 3]]));
+                take(u32::from_le_bytes([
+                    blob[k],
+                    blob[k + 1],
+                    blob[k + 2],
+                    blob[k + 3],
+                ]));
             }
         }
         // add entries until nothing new turns up

@@ -341,7 +341,11 @@ fn relocations_name_the_pointers() {
             .collect()
     };
     assert_eq!(found(true), [0x1000, 0x1010]);
-    assert_eq!(found(false), [0x1000, 0x1010, 0x1020], "without .reloc: every word");
+    assert_eq!(
+        found(false),
+        [0x1000, 0x1010, 0x1020],
+        "without .reloc: every word"
+    );
 }
 
 /// Headers, .text at rva 0x1000 (three functions: `ret`, `mov eax, 1; ret`, `mov eax, 2;

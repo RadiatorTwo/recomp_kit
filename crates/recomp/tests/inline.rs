@@ -131,7 +131,12 @@ fn inlined_calls() {
     let c = g.call(5, &[]);
     assert_eq!(c.r[EBX], TEXT + 0x55, "return address");
 
-    for (x, y) in [(1u32, 2u32), (0xffff_ffff, 1), (0x8000_0000, 0x8000_0000), (7, 0)] {
+    for (x, y) in [
+        (1u32, 2u32),
+        (0xffff_ffff, 1),
+        (0x8000_0000, 0x8000_0000),
+        (7, 0),
+    ] {
         let c = g.call(6, &[x, y]);
         let (s, carry) = x.overflowing_add(y);
         assert_eq!((c.r[EAX], c.r[EDX]), (s, carry as u32), "{x:#x} + {y:#x}");

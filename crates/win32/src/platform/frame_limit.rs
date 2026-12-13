@@ -84,11 +84,11 @@ pub fn pace(pacer: &Pacer, shortest: Duration) {
     super::gl::set_vsync(true);
     // the window's display's refreshes: the compositor's (only for the main display) or as
     // the swaps show them; else its rate alone
-    let refresh = super::window::vblank()
-        .or_else(|| display_pace().then(super::gl::swap_grid).flatten());
-    let every = refresh.map(|(_, every)| every).or_else(|| {
-        super::window::refresh_hz().map(|hz| Duration::from_secs_f64(1.0 / hz))
-    });
+    let refresh =
+        super::window::vblank().or_else(|| display_pace().then(super::gl::swap_grid).flatten());
+    let every = refresh
+        .map(|(_, every)| every)
+        .or_else(|| super::window::refresh_hz().map(|hz| Duration::from_secs_f64(1.0 / hz)));
     let period = match every {
         // the fewest refreshes not shorter than the limit's period (a little shorter is fine:
         // 60 fps on a 60.01 Hz display)

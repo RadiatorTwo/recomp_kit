@@ -5,7 +5,7 @@
 //! plays these files. `tracks.txt` is written last: an interrupted start converts again.
 
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::num::{NonZeroU32, NonZeroU8};
+use std::num::{NonZeroU8, NonZeroU32};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -33,7 +33,10 @@ pub fn tracks(dir: &Path) -> Option<Vec<Track>> {
         .filter_map(|l| {
             let mut w = l.split_whitespace().skip(1);
             let audio = w.next()? == "audio";
-            Some(Track { audio, sectors: w.next()?.parse().ok()? })
+            Some(Track {
+                audio,
+                sectors: w.next()?.parse().ok()?,
+            })
         })
         .collect();
     (!t.is_empty()).then_some(t)
@@ -53,7 +56,8 @@ pub fn decode(dir: &Path, track: u32, sectors: u32) -> Result<Vec<i16>, String> 
     let path = file(dir, track);
     let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let f = std::fs::File::open(&path).map_err(|e| fail(&e))?;
-    let mut dec = vorbis_rs::VorbisDecoder::new(std::io::BufReader::new(f)).map_err(|e| fail(&e))?;
+    let mut dec =
+        vorbis_rs::VorbisDecoder::new(std::io::BufReader::new(f)).map_err(|e| fail(&e))?;
     let len = sectors as usize * FRAMES * 2;
     let mut out = Vec::with_capacity(len);
     while let Some(block) = dec.decode_audio_block().map_err(|e| fail(&e))? {
@@ -70,16 +74,24 @@ pub fn decode(dir: &Path, track: u32, sectors: u32) -> Result<Vec<i16>, String> 
 
 /// The first cue sheet in `dir` or below it, at most `depth` folders down.
 pub fn find_cue(dir: &Path, depth: u32) -> Option<PathBuf> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     paths.sort();
-    let cue = |p: &&PathBuf| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue"));
+    let cue =
+        |p: &&PathBuf| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue"));
     if let Some(p) = paths.iter().find(cue) {
         return Some(p.clone());
     }
     if depth == 0 {
         return None;
     }
-    paths.iter().filter(|p| p.is_dir()).find_map(|p| find_cue(p, depth - 1))
+    paths
+        .iter()
+        .filter(|p| p.is_dir())
+        .find_map(|p| find_cue(p, depth - 1))
 }
 
 /// A track of a cue sheet: where its sectors are.
@@ -99,7 +111,10 @@ fn parse_cue(cue: &Path) -> Vec<CueTrack> {
     };
     let dir = cue.parent().unwrap_or(Path::new("."));
     let msf = |s: &str| -> Option<u64> {
-        let v: Vec<u64> = s.split(':').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+        let v: Vec<u64> = s
+            .split(':')
+            .map(|x| x.parse().ok())
+            .collect::<Option<_>>()?;
         (v.len() == 3).then(|| (v[0] * 60 + v[1]) * 75 + v[2])
     };
     // (file, audio, first sector of INDEX 00 or 01, sector of INDEX 01)
@@ -107,7 +122,11 @@ fn parse_cue(cue: &Path) -> Vec<CueTrack> {
     let mut file = PathBuf::new();
     for line in text.lines() {
         let line = line.trim();
-        let word = line.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
+        let word = line
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase();
         match word.as_str() {
             "FILE" => {
                 let name = line
@@ -117,7 +136,12 @@ fn parse_cue(cue: &Path) -> Vec<CueTrack> {
                     .or_else(|| line.split_whitespace().nth(1).map(str::to_string));
                 file = dir.join(name.unwrap_or_default());
             }
-            "TRACK" => raw.push((file.clone(), line.to_ascii_uppercase().contains("AUDIO"), None, None)),
+            "TRACK" => raw.push((
+                file.clone(),
+                line.to_ascii_uppercase().contains("AUDIO"),
+                None,
+                None,
+            )),
             "INDEX" => {
                 let mut it = line.split_whitespace().skip(1);
                 let (Some(n), Some(at)) = (it.next(), it.next().and_then(msf)) else {
@@ -158,7 +182,12 @@ pub fn extract(cue: &Path, dir: &Path, progress: &dyn Fn(u64)) -> Result<(), Str
         return Err(format!("{} has no audio tracks", cue.display()));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let total = tracks.iter().filter(|t| t.audio).map(|t| t.sectors as u64).sum::<u64>().max(1);
+    let total = tracks
+        .iter()
+        .filter(|t| t.audio)
+        .map(|t| t.sectors as u64)
+        .sum::<u64>()
+        .max(1);
     let done = AtomicU64::new(0);
     std::thread::scope(|s| {
         let work: Vec<_> = tracks
@@ -179,7 +208,14 @@ pub fn extract(cue: &Path, dir: &Path, progress: &dyn Fn(u64)) -> Result<(), Str
     let list: String = tracks
         .iter()
         .enumerate()
-        .map(|(k, t)| format!("{} {} {}\n", k + 1, if t.audio { "audio" } else { "data" }, t.sectors))
+        .map(|(k, t)| {
+            format!(
+                "{} {} {}\n",
+                k + 1,
+                if t.audio { "audio" } else { "data" },
+                t.sectors
+            )
+        })
         .collect();
     std::fs::write(dir.join(LIST), list).map_err(|e| format!("{}: {e}", dir.display()))
 }
@@ -189,7 +225,8 @@ pub fn extract(cue: &Path, dir: &Path, progress: &dyn Fn(u64)) -> Result<(), Str
 fn encode(t: &CueTrack, out: &Path, done: &AtomicU64) -> Result<(), String> {
     let fail = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
     let mut src = std::fs::File::open(&t.file).map_err(|e| fail(&t.file, &e))?;
-    src.seek(SeekFrom::Start(t.start)).map_err(|e| fail(&t.file, &e))?;
+    src.seek(SeekFrom::Start(t.start))
+        .map_err(|e| fail(&t.file, &e))?;
     let part = out.with_extension("part");
     let sink = std::io::BufWriter::new(std::fs::File::create(&part).map_err(|e| fail(&part, &e))?);
     let mut enc = vorbis_rs::VorbisEncoderBuilder::new_with_serial(
@@ -218,7 +255,8 @@ fn encode(t: &CueTrack, out: &Path, done: &AtomicU64) -> Result<(), String> {
             l.push(i16::from_le_bytes([f[0], f[1]]) as f32 / 32768.0);
             r.push(i16::from_le_bytes([f[2], f[3]]) as f32 / 32768.0);
         }
-        enc.encode_audio_block([&l, &r]).map_err(|e| fail(out, &e))?;
+        enc.encode_audio_block([&l, &r])
+            .map_err(|e| fail(out, &e))?;
         left -= n;
         done.fetch_add(n as u64, Ordering::Relaxed);
     }
@@ -246,7 +284,10 @@ mod tests {
         let mut f = std::fs::File::open(&cue.file).unwrap();
         f.seek(SeekFrom::Start(cue.start)).unwrap();
         f.read_exact(&mut raw).unwrap();
-        let pcm: Vec<i16> = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let pcm: Vec<i16> = raw
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
         let (mut sig, mut err) = (0f64, 0f64);
         for (a, b) in pcm.iter().zip(&ogg) {
             sig += (*a as f64).powi(2);

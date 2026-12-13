@@ -201,7 +201,11 @@ fn crc32(parts: &[&[u8]]) -> u32 {
     for &b in parts.iter().flat_map(|p| p.iter()) {
         c ^= b as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 };
+            c = if c & 1 != 0 {
+                c >> 1 ^ 0xedb8_8320
+            } else {
+                c >> 1
+            };
         }
     }
     !c
@@ -212,7 +216,12 @@ fn read_pad(dev: hidapi::HidDevice, n: usize, mut out: Output) {
     let mut sent = (0u8, 0u8);
     loop {
         // the motors as wanted now (the pad sends a report every few ms, so this is soon)
-        let wanted = SLOTS.lock().unwrap().iter().find(|e| e.n == n).map_or(sent, |e| e.rumble);
+        let wanted = SLOTS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e.n == n)
+            .map_or(sent, |e| e.rumble);
         if wanted != sent {
             if dev.write(&out.report(wanted.0, wanted.1)).is_ok() {
                 sent = wanted;
@@ -311,15 +320,30 @@ mod tests {
 
     #[test]
     fn output_reports() {
-        let r = Output { bt: false, v2: true, seq: 0 }.report(255, 194);
-        assert_eq!((r.len(), r[0], r[1], r[3], r[4], r[39]), (48, 0x02, 0x02, 255, 194, 0x04));
-        let mut o = Output { bt: true, v2: false, seq: 0 };
+        let r = Output {
+            bt: false,
+            v2: true,
+            seq: 0,
+        }
+        .report(255, 194);
+        assert_eq!(
+            (r.len(), r[0], r[1], r[3], r[4], r[39]),
+            (48, 0x02, 0x02, 255, 194, 0x04)
+        );
+        let mut o = Output {
+            bt: true,
+            v2: false,
+            seq: 0,
+        };
         let r = o.report(0, 80);
         assert_eq!(
             (r.len(), r[0], r[1], r[2], r[3], r[5], r[6], r[41]),
             (78, 0x31, 0, 0x10, 0x03, 0, 80, 0)
         );
-        assert_eq!(u32::from_le_bytes(r[74..].try_into().unwrap()), crc32(&[&[0xa2], &r[..74]]));
+        assert_eq!(
+            u32::from_le_bytes(r[74..].try_into().unwrap()),
+            crc32(&[&[0xa2], &r[..74]])
+        );
         assert_eq!(o.report(0, 0)[1], 0x10);
     }
 

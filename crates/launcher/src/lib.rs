@@ -48,7 +48,11 @@ pub struct Launcher {
 }
 
 impl Launcher {
-    pub fn new(game: &'static dyn Game, look: impl Look + 'static, program: &'static str) -> Launcher {
+    pub fn new(
+        game: &'static dyn Game,
+        look: impl Look + 'static,
+        program: &'static str,
+    ) -> Launcher {
         Launcher {
             game,
             look: Box::new(look),
@@ -170,7 +174,9 @@ impl App {
             .options()
             .into_iter()
             .map(|mut p| {
-                p.rows.retain(|r| !r.run_only && !matches!(r.kind, win32::platform::options::Kind::Bind(..)));
+                p.rows.retain(|r| {
+                    !r.run_only && !matches!(r.kind, win32::platform::options::Kind::Bind(..))
+                });
                 p
             })
             .filter(|p| !p.rows.is_empty())
@@ -253,7 +259,10 @@ impl App {
                 };
                 if play {
                     if !program.is_file() {
-                        return Err(format!("The game's program is missing: {}", program.display()));
+                        return Err(format!(
+                            "The game's program is missing: {}",
+                            program.display()
+                        ));
                     }
                     Command::new(&program)
                         .arg(&exe)
@@ -272,7 +281,11 @@ impl App {
     }
 
     fn program(&self) -> PathBuf {
-        home().join(format!("{}{}", self.l.program, std::env::consts::EXE_SUFFIX))
+        home().join(format!(
+            "{}{}",
+            self.l.program,
+            std::env::consts::EXE_SUFFIX
+        ))
     }
 
     fn messages(&mut self) {
@@ -355,44 +368,58 @@ impl App {
         let look = &*self.l.look;
         let display = ui.ctx().input(|i| {
             let ppp = i.pixels_per_point;
-            i.viewport().monitor_size.map_or((1920, 1080), |s| ((s.x * ppp) as u32, (s.y * ppp) as u32))
+            i.viewport()
+                .monitor_size
+                .map_or((1920, 1080), |s| ((s.x * ppp) as u32, (s.y * ppp) as u32))
         });
         let page = &self.pages[k];
         let mut error = None;
         look.section(ui, page.title);
         look.note(ui, "Saved at once; the game uses them at its next start. Point at a name for what it does.");
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for (i, row) in page.rows.iter().enumerate() {
-                let Some((choices, cur)) = row.saved_choices(display) else { continue };
-                ui.horizontal(|ui| {
-                    let (rect, label) = ui.allocate_exact_size(vec2(200.0, 26.0), Sense::hover());
-                    ui.painter().text(
-                        rect.left_center(),
-                        egui::Align2::LEFT_CENTER,
-                        row.name,
-                        egui::TextStyle::Body.resolve(ui.style()),
-                        ui.visuals().text_color(),
-                    );
-                    if !row.note.is_empty() {
-                        label.on_hover_text(row.note);
-                    }
-                    let mut chosen = cur;
-                    let shown = choices.get(cur).cloned().unwrap_or_default();
-                    ComboBox::from_id_salt((k, i)).selected_text(shown).show_ui(ui, |ui| {
-                        for (n, text) in choices.iter().enumerate() {
-                            ui.selectable_value(&mut chosen, n, text);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                for (i, row) in page.rows.iter().enumerate() {
+                    let Some((choices, cur)) = row.saved_choices(display) else {
+                        continue;
+                    };
+                    ui.horizontal(|ui| {
+                        let (rect, label) =
+                            ui.allocate_exact_size(vec2(200.0, 26.0), Sense::hover());
+                        ui.painter().text(
+                            rect.left_center(),
+                            egui::Align2::LEFT_CENTER,
+                            row.name,
+                            egui::TextStyle::Body.resolve(ui.style()),
+                            ui.visuals().text_color(),
+                        );
+                        if !row.note.is_empty() {
+                            label.on_hover_text(row.note);
+                        }
+                        let mut chosen = cur;
+                        let shown = choices.get(cur).cloned().unwrap_or_default();
+                        ComboBox::from_id_salt((k, i))
+                            .selected_text(shown)
+                            .show_ui(ui, |ui| {
+                                for (n, text) in choices.iter().enumerate() {
+                                    ui.selectable_value(&mut chosen, n, text);
+                                }
+                            });
+                        if chosen != cur {
+                            // not set up yet: the game folder is made for the settings
+                            match std::fs::create_dir_all(win32::platform::game_dir()) {
+                                Ok(()) => row.choose_saved(chosen, display),
+                                Err(e) => {
+                                    error = Some(format!(
+                                        "Cannot make {}: {e}",
+                                        win32::platform::game_dir().display()
+                                    ))
+                                }
+                            }
                         }
                     });
-                    if chosen != cur {
-                        // not set up yet: the game folder is made for the settings
-                        match std::fs::create_dir_all(win32::platform::game_dir()) {
-                            Ok(()) => row.choose_saved(chosen, display),
-                            Err(e) => error = Some(format!("Cannot make {}: {e}", win32::platform::game_dir().display())),
-                        }
-                    }
-                });
-            }
-        });
+                }
+            });
         if let Some(e) = error {
             self.say(e, true);
         }
@@ -401,7 +428,13 @@ impl App {
     fn saves_tab(&mut self, ui: &mut egui::Ui) {
         let look = &*self.l.look;
         look.section(ui, "Backups");
-        look.note(ui, &format!("Saves and settings, kept in {} next to the launcher. Close the game first.", saves::BACKUP_DIR));
+        look.note(
+            ui,
+            &format!(
+                "Saves and settings, kept in {} next to the launcher. Close the game first.",
+                saves::BACKUP_DIR
+            ),
+        );
         let Some(game) = self.game_dir() else {
             look.note(ui, "The game is not installed yet.");
             return;
@@ -409,7 +442,13 @@ impl App {
         if look.button(ui, "Back up now").clicked() {
             let r = saves::backup(&game, &home().join(saves::BACKUP_DIR), &saves::save_files());
             match r {
-                Ok(p) => self.say(format!("Backup made: {}", p.file_name().unwrap_or_default().to_string_lossy()), false),
+                Ok(p) => self.say(
+                    format!(
+                        "Backup made: {}",
+                        p.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    false,
+                ),
                 Err(e) => self.say(format!("Backup failed: {e}"), true),
             }
             self.refresh_backups();
@@ -417,12 +456,19 @@ impl App {
         }
         let look = &*self.l.look;
         ui.horizontal(|ui| {
-            let shown = self.backups.get(self.backup).cloned().unwrap_or_else(|| "No backups yet".into());
-            ComboBox::from_id_salt("backups").selected_text(shown).width(300.0).show_ui(ui, |ui| {
-                for (i, name) in self.backups.iter().enumerate() {
-                    ui.selectable_value(&mut self.backup, i, name);
-                }
-            });
+            let shown = self
+                .backups
+                .get(self.backup)
+                .cloned()
+                .unwrap_or_else(|| "No backups yet".into());
+            ComboBox::from_id_salt("backups")
+                .selected_text(shown)
+                .width(300.0)
+                .show_ui(ui, |ui| {
+                    for (i, name) in self.backups.iter().enumerate() {
+                        ui.selectable_value(&mut self.backup, i, name);
+                    }
+                });
             ui.add_enabled_ui(!self.backups.is_empty(), |ui| {
                 if look.button(ui, "Restore").clicked() {
                     self.ask_restore = true;
@@ -432,8 +478,16 @@ impl App {
     }
 
     fn restore(&mut self) {
-        let (Some(game), Some(name)) = (self.game_dir(), self.backups.get(self.backup).cloned()) else { return };
-        let r = saves::restore(&home().join(saves::BACKUP_DIR), &name, &game, &saves::save_files());
+        let (Some(game), Some(name)) = (self.game_dir(), self.backups.get(self.backup).cloned())
+        else {
+            return;
+        };
+        let r = saves::restore(
+            &home().join(saves::BACKUP_DIR),
+            &name,
+            &game,
+            &saves::save_files(),
+        );
         match r {
             // the settings shown were read before (the registry is read once)
             Ok(n) => self.say(format!("Restored {n} files (the ones replaced were backed up first). Start the launcher again to see the settings restored."), false),
@@ -506,40 +560,56 @@ impl eframe::App for App {
         self.tab = self.tab.min(titles.len() - 1);
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.add_enabled_ui(!self.busy, |ui| {
-                self.l.look.header(ui, win32::game::id().title, self.l.version);
+                self.l
+                    .look
+                    .header(ui, win32::game::id().title, self.l.version);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let n = titles.len() as f32;
                     let w = ((ui.available_width() - 8.0 * (n - 1.0)) / n).min(140.0);
                     for (i, t) in titles.iter().enumerate() {
-                        if self.l.look.tab(ui, t, vec2(w, 30.0), self.tab == i).clicked() {
+                        if self
+                            .l
+                            .look
+                            .tab(ui, t, vec2(w, 30.0), self.tab == i)
+                            .clicked()
+                        {
                             self.tab = i;
                         }
                     }
                 });
                 ui.add_space(10.0);
-                let rect = egui::Rect::from_min_max(ui.cursor().min, egui::pos2(inner.right(), inner.bottom() - 54.0));
+                let rect = egui::Rect::from_min_max(
+                    ui.cursor().min,
+                    egui::pos2(inner.right(), inner.bottom() - 54.0),
+                );
                 self.l.look.panel(ui.painter(), rect);
-                ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(20.0, 14.0))), |ui| {
-                    let pages = self.pages.len();
-                    match self.tab {
-                        0 => self.game_tab(ui),
-                        k if k <= pages => self.page_tab(ui, k - 1),
-                        k if k == pages + 1 => self.saves_tab(ui),
-                        k => {
-                            let look = &*self.l.look;
-                            if let Some(t) = self.l.tabs.get_mut(k - pages - 2)
-                                && let Some(text) = (t.ui)(ui, look)
-                            {
-                                self.status = Status { text, error: false };
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(rect.shrink2(vec2(20.0, 14.0))),
+                    |ui| {
+                        let pages = self.pages.len();
+                        match self.tab {
+                            0 => self.game_tab(ui),
+                            k if k <= pages => self.page_tab(ui, k - 1),
+                            k if k == pages + 1 => self.saves_tab(ui),
+                            k => {
+                                let look = &*self.l.look;
+                                if let Some(t) = self.l.tabs.get_mut(k - pages - 2)
+                                    && let Some(text) = (t.ui)(ui, look)
+                                {
+                                    self.status = Status { text, error: false };
+                                }
                             }
                         }
-                    }
-                });
+                    },
+                );
             });
             let bottom = egui::Rect::from_min_max(
-                egui::pos2(inner.left() + self.l.look.status_inset(), inner.bottom() - 38.0),
+                egui::pos2(
+                    inner.left() + self.l.look.status_inset(),
+                    inner.bottom() - 38.0,
+                ),
                 inner.max,
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(bottom), |ui| {
@@ -554,7 +624,12 @@ impl eframe::App for App {
                     ui.label(text);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_enabled_ui(!self.busy, |ui| {
-                            if self.l.look.big_button(ui, "Play", vec2(140.0, 38.0), true).clicked() {
+                            if self
+                                .l
+                                .look
+                                .big_button(ui, "Play", vec2(140.0, 38.0), true)
+                                .clicked()
+                            {
                                 self.install(true);
                             }
                         });

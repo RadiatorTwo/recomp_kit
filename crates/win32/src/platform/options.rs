@@ -121,7 +121,10 @@ impl Row {
     pub fn saved_choices(&self, display: (u32, u32)) -> Option<(Vec<String>, usize)> {
         match &self.kind {
             Kind::Choice(get, _) => Some(get()),
-            Kind::Fullscreen => Some((vec!["Off".into(), "On".into()], display::fullscreen() as usize)),
+            Kind::Fullscreen => Some((
+                vec!["Off".into(), "On".into()],
+                display::fullscreen() as usize,
+            )),
             Kind::WindowSize => Some(size_choices(display)),
             Kind::Bind(..) => None,
         }
@@ -360,7 +363,11 @@ pub fn pad_names(mask: u32) -> String {
         .filter(|&b| mask >> b & 1 != 0)
         .filter_map(|b| char::from_u32(PAD_MARK + b).map(String::from))
         .collect();
-    if names.is_empty() { "-".into() } else { names.join(" ") }
+    if names.is_empty() {
+        "-".into()
+    } else {
+        names.join(" ")
+    }
 }
 
 /// A character of a binding's text: a pad control (its `dinput::CONTROLS` index).
@@ -370,7 +377,9 @@ fn pad_control(ch: char) -> Option<usize> {
 }
 
 /// The atlas cell of each `dinput::CONTROLS` entry (`Game::pad_glyphs`).
-const CELLS: [usize; 20] = [7, 6, 1, 0, 2, 3, 4, 5, 16, 15, 14, 8, 9, 10, 11, 17, 12, 12, 13, 13];
+const CELLS: [usize; 20] = [
+    7, 6, 1, 0, 2, 3, 4, 5, 16, 15, 14, 8, 9, 10, 11, 17, 12, 12, 13, 13,
+];
 /// The atlas: 4 x 5 cells of 128 x 128 pixels.
 const CELL: usize = 128;
 const ATLAS: (usize, usize) = (4 * CELL, 5 * CELL);
@@ -410,7 +419,11 @@ fn atlas() -> Option<&'static [u8]> {
         png.map(|bytes| {
             let a = decode(bytes);
             if a.is_none() {
-                super::log!("warn: Game::pad_glyphs: not a {}x{} RGBA PNG", ATLAS.0, ATLAS.1);
+                super::log!(
+                    "warn: Game::pad_glyphs: not a {}x{} RGBA PNG",
+                    ATLAS.0,
+                    ATLAS.1
+                );
             }
             a
         })
@@ -424,10 +437,14 @@ fn atlas() -> Option<&'static [u8]> {
 }
 
 fn decode(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().ok()?;
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .ok()?;
     let mut px = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut px).ok()?;
-    if (info.width as usize, info.height as usize) != ATLAS || info.color_type != png::ColorType::Rgba {
+    if (info.width as usize, info.height as usize) != ATLAS
+        || info.color_type != png::ColorType::Rgba
+    {
         return None;
     }
     px.truncate(info.buffer_size());
@@ -932,7 +949,13 @@ impl Canvas {
         for py in 0..size {
             for px in 0..size {
                 // the mean of the atlas pixels this pixel covers
-                let span = |p: i32| (p as usize * CELL / size as usize, ((p + 1) as usize * CELL / size as usize).max(p as usize * CELL / size as usize + 1));
+                let span = |p: i32| {
+                    (
+                        p as usize * CELL / size as usize,
+                        ((p + 1) as usize * CELL / size as usize)
+                            .max(p as usize * CELL / size as usize + 1),
+                    )
+                };
                 let ((x0, x1), (y0, y1)) = (span(px), span(py));
                 let mut sum = [0u32; 4];
                 for sy in y0..y1 {

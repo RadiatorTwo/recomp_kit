@@ -401,7 +401,10 @@ impl Pvr {
             }
             gl.uniform_1_f32(u("mip_offset").as_ref(), look.mip_offset as f32 * 0.5);
             gl.uniform_1_i32(u("vertex_fog").as_ref(), look.vertex_fog as i32);
-            gl.uniform_1_i32(u("fog_shift").as_ref(), look.fog.map_or(-1, |d| d.min(31) as i32));
+            gl.uniform_1_i32(
+                u("fog_shift").as_ref(),
+                look.fog.map_or(-1, |d| d.min(31) as i32),
+            );
             let [r, g, b] = look.fog_colour.map(|v| v as f32);
             gl.uniform_3_f32(u("fog_colour").as_ref(), r, g, b);
             if look.cull {
@@ -417,7 +420,10 @@ impl Pvr {
         let t = self.target.as_ref().expect("target");
         let l = self.local.as_ref().expect("local");
         let (w, h) = (t.size.0 as i32, t.size.1 as i32);
-        let (sx, sy) = (t.size.0 as f32 / screen.0 as f32, t.size.1 as f32 / screen.1 as f32);
+        let (sx, sy) = (
+            t.size.0 as f32 / screen.0 as f32,
+            t.size.1 as f32 / screen.1 as f32,
+        );
         let (main, pass, vao, prog) = (l.main, l.pass, l.vao, self.prog);
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(main));
@@ -435,7 +441,8 @@ impl Pvr {
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
 
             // the translucent passes in the order they are drawn
-            let mut passes: Vec<&Draw> = frame.draws.iter().filter(|d| d.look.translucent).collect();
+            let mut passes: Vec<&Draw> =
+                frame.draws.iter().filter(|d| d.look.translucent).collect();
             if frame.sort {
                 // farthest first by the nearest point
                 let near = |d: &Draw| {
@@ -486,7 +493,11 @@ impl Pvr {
                     self.set_look(gl, &d.look);
                     last = Some(d.look);
                 }
-                gl.depth_func(if d.look.depth_test { glow::GEQUAL } else { glow::ALWAYS });
+                gl.depth_func(if d.look.depth_test {
+                    glow::GEQUAL
+                } else {
+                    glow::ALWAYS
+                });
                 gl.depth_mask(d.look.depth_test);
                 gl.draw_arrays(glow::TRIANGLES, d.first as i32, d.count as i32);
             }
@@ -507,7 +518,11 @@ impl Pvr {
                     gl.disable(glow::SCISSOR_TEST);
                     gl.disable(glow::STENCIL_TEST);
                     gl.depth_mask(false);
-                    gl.depth_func(if d.look.depth_test { glow::GEQUAL } else { glow::ALWAYS });
+                    gl.depth_func(if d.look.depth_test {
+                        glow::GEQUAL
+                    } else {
+                        glow::ALWAYS
+                    });
                     gl.draw_arrays(glow::TRIANGLES, d.first as i32, d.count as i32);
                     continue;
                 }
@@ -575,7 +590,18 @@ impl Pvr {
             if t.ms_color.is_some() {
                 gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(main));
                 gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(l.resolve));
-                gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+                gl.blit_framebuffer(
+                    0,
+                    0,
+                    w,
+                    h,
+                    0,
+                    0,
+                    w,
+                    h,
+                    glow::COLOR_BUFFER_BIT,
+                    glow::NEAREST,
+                );
             }
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.bind_vertex_array(None);

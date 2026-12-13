@@ -63,8 +63,7 @@ impl Smc {
             if matches!(
                 i.mnemonic(),
                 Mnemonic::Mov | Mnemonic::Fst | Mnemonic::Fstp | Mnemonic::Fist | Mnemonic::Fistp
-            )
-                && i.op0_kind() == OpKind::Memory
+            ) && i.op0_kind() == OpKind::Memory
                 && i.memory_base() == Register::None
                 && i.memory_index() == Register::None
                 && code.img.is_code(i.memory_displacement32())

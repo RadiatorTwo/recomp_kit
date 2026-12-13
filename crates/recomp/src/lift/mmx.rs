@@ -173,7 +173,9 @@ impl Lifter<'_, '_> {
         use Mnemonic::*;
         let m = i.mnemonic();
         match m {
-            Psllw | Pslld | Psllq | Psrlw | Psrld | Psrlq | Psraw | Psrad => return self.mmx_shift(i),
+            Psllw | Pslld | Psllq | Psrlw | Psrld | Psrlq | Psraw | Psrad => {
+                return self.mmx_shift(i);
+            }
             Pextrw => {
                 let a = self.mm_get(i.op1_register());
                 let s = self.b.ins().ushr_imm_u(a, 16 * (i.immediate8() & 3) as i64);

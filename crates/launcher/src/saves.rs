@@ -73,8 +73,9 @@ fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// A backup's name as `backup` makes it: nothing that could leave the backups' folder.
 pub fn valid_name(name: &str) -> bool {
-    name.strip_prefix("backup-")
-        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '-'))
+    name.strip_prefix("backup-").is_some_and(|rest| {
+        !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '-')
+    })
 }
 
 /// Copy `files` of the game folder `game` into a new folder of `root` (`backup-<seconds>`).
@@ -115,7 +116,10 @@ pub fn backup(game: &Path, root: &Path, files: &[&str]) -> std::io::Result<PathB
     match copy() {
         Ok(0) => {
             let _ = std::fs::remove_dir_all(&dir);
-            Err(err(std::io::ErrorKind::UnexpectedEof, "there are no saves or settings to back up"))
+            Err(err(
+                std::io::ErrorKind::UnexpectedEof,
+                "there are no saves or settings to back up",
+            ))
         }
         Ok(_) => Ok(dir),
         Err(e) => {
@@ -138,8 +142,14 @@ pub fn list(root: &Path) -> Vec<String> {
         .collect();
     let key = |name: &str| {
         let mut parts = name.trim_start_matches("backup-").split('-');
-        let secs = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-        let seq = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        let secs = parts
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let seq = parts
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
         (secs, seq)
     };
     names.sort_by_key(|n| std::cmp::Reverse(key(n)));
@@ -154,10 +164,16 @@ pub fn restore(root: &Path, name: &str, game: &Path, files: &[&str]) -> std::io:
     }
     let from = root.join(name);
     if !files.iter().any(|f| from.join(f).is_file()) {
-        return Err(err(std::io::ErrorKind::NotFound, "the backup holds no files"));
+        return Err(err(
+            std::io::ErrorKind::NotFound,
+            "the backup holds no files",
+        ));
     }
     if !game.is_dir() {
-        return Err(err(std::io::ErrorKind::NotFound, "the game is not installed"));
+        return Err(err(
+            std::io::ErrorKind::NotFound,
+            "the game is not installed",
+        ));
     }
     match backup(game, root, files) {
         Err(e) if e.kind() != std::io::ErrorKind::UnexpectedEof => return Err(e),
@@ -179,7 +195,10 @@ mod tests {
     use super::*;
 
     fn temp(tag: &str) -> PathBuf {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let d = std::env::temp_dir().join(format!("launcher-{tag}-{}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -191,12 +210,16 @@ mod tests {
     fn settings_survive_a_save_and_load() {
         let dir = temp("settings");
         assert_eq!(Settings::load(&dir), Settings::default());
-        let s = Settings { image: r"C:\Games\The Game.iso".into() };
+        let s = Settings {
+            image: r"C:\Games\The Game.iso".into(),
+        };
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), s);
         assert!(!dir.join(format!("{SETTINGS_FILE}.tmp")).exists());
         // a line break cannot add a line
-        let s = Settings { image: "a\nimage=b".into() };
+        let s = Settings {
+            image: "a\nimage=b".into(),
+        };
         assert_eq!(Settings::parse(&s.to_text()).image, "a image=b");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -209,15 +232,24 @@ mod tests {
         std::fs::write(game.join("save.cfg"), "old").unwrap();
         std::fs::write(game.join("savestate.bin"), "state").unwrap();
         let first = backup(&game, &backups, &FILES).unwrap();
-        assert_eq!(std::fs::read_to_string(first.join("save.cfg")).unwrap(), "old");
+        assert_eq!(
+            std::fs::read_to_string(first.join("save.cfg")).unwrap(),
+            "old"
+        );
         std::fs::write(game.join("save.cfg"), "new").unwrap();
         let name = first.file_name().unwrap().to_str().unwrap().to_string();
         assert_eq!(restore(&backups, &name, &game, &FILES).unwrap(), 2);
-        assert_eq!(std::fs::read_to_string(game.join("save.cfg")).unwrap(), "old");
+        assert_eq!(
+            std::fs::read_to_string(game.join("save.cfg")).unwrap(),
+            "old"
+        );
         let all = list(&backups);
         assert_eq!(all.len(), 2);
         let kept = all.iter().find(|n| **n != name).unwrap();
-        assert_eq!(std::fs::read_to_string(backups.join(kept).join("save.cfg")).unwrap(), "new");
+        assert_eq!(
+            std::fs::read_to_string(backups.join(kept).join("save.cfg")).unwrap(),
+            "new"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -228,7 +260,14 @@ mod tests {
         std::fs::create_dir_all(&game).unwrap();
         assert!(backup(&game, &root.join("backups"), &FILES).is_err());
         assert!(list(&root.join("backups")).is_empty());
-        for bad in ["", "backup-", "../backup-1", "backup-1/..", "backup-x", "other"] {
+        for bad in [
+            "",
+            "backup-",
+            "../backup-1",
+            "backup-1/..",
+            "backup-x",
+            "other",
+        ] {
             assert!(!valid_name(bad), "{bad:?}");
             assert!(restore(&root, bad, &game, &FILES).is_err());
         }

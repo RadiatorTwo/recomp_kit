@@ -8,8 +8,8 @@ use common::{Guest, SCRATCH, Snippet, TEXT};
 use iced_x86::code_asm::*;
 use iced_x86::{BlockEncoderOptions, IcedError};
 use recomp::rt::{EAX, EDX, ESI};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Addresses of the fields and jump targets, from a first assembly (code_asm cannot write
 /// "label + 2" as an absolute address in 32-bit code).

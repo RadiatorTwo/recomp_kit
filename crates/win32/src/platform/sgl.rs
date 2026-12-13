@@ -212,7 +212,11 @@ fn processed_bytes(ty: u32, size: u32) -> u32 {
 /// first (the driver's EXTMapOffset).
 fn level_offset(ty: u32, dim: u32) -> u32 {
     const OFFSET: [u32; 9] = [1, 2, 6, 0x16, 0x56, 0x156, 0x556, 0x1556, 0x5556];
-    if mipmapped(ty) { OFFSET[dim.trailing_zeros().min(8) as usize] } else { 0 }
+    if mipmapped(ty) {
+        OFFSET[dim.trailing_zeros().min(8) as usize]
+    } else {
+        0
+    }
 }
 
 /// A texel's place in a twiddled level: the bits of y and x interleaved (x the odd ones).
@@ -251,7 +255,9 @@ fn halve(px: &[u8], dim: u32) -> Vec<u8> {
         for x in 0..h {
             for c in 0..4 {
                 let at = |xx: u32, yy: u32| px[(4 * (yy * dim + xx) + c) as usize] as u32;
-                let s = at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1)
+                let s = at(2 * x, 2 * y)
+                    + at(2 * x + 1, 2 * y)
+                    + at(2 * x, 2 * y + 1)
                     + at(2 * x + 1, 2 * y + 1);
                 out.push(((s + 2) / 4) as u8);
             }
@@ -291,7 +297,10 @@ fn decode(data: &[u8], ty: u32, dim: u32) -> Vec<u8> {
     for y in 0..dim {
         for x in 0..dim {
             let at = 2 * (base + twiddle(x, y)) as usize;
-            out.extend(board_texel(u16::from_le_bytes([data[at], data[at + 1]]), trans));
+            out.extend(board_texel(
+                u16::from_le_bytes([data[at], data[at + 1]]),
+                trans,
+            ));
         }
     }
     out
@@ -303,8 +312,7 @@ fn decode(data: &[u8], ty: u32, dim: u32) -> Vec<u8> {
 fn preprocess_texture(c: &mut Cpu) -> u32 {
     let (ty, size, src, out) = (arg(c, 0), arg(c, 1), arg(c, 4), arg(c, 6));
     let map = read_map(src);
-    if map.id != *b"IMAP" || map.pixels == 0 || out == 0 || ty > MAP_TRANS16_MM || ty == MAP_8BIT
-    {
+    if map.id != *b"IMAP" || map.pixels == 0 || out == 0 || ty > MAP_TRANS16_MM || ty == MAP_8BIT {
         log!("sgl: sgl_preprocess_texture type {ty}: not done");
         return ERR_BAD_PARAMETER as u32;
     }
@@ -357,7 +365,11 @@ fn create_texture(c: &mut Cpu) -> u32 {
     } else {
         let mp = read_map(map);
         if mp.id == *b"IMAP" {
-            let ty = if ty > MAP_TRANS16_MM || ty == MAP_8BIT { 0 } else { ty };
+            let ty = if ty > MAP_TRANS16_MM || ty == MAP_8BIT {
+                0
+            } else {
+                ty
+            };
             let size = size.min(3);
             Some((ty, size, encode(&imap_rgba(&mp, map_size(size)), ty, size)))
         } else {
@@ -366,7 +378,9 @@ fn create_texture(c: &mut Cpu) -> u32 {
                 log!("sgl: sgl_create_texture: map {:?} not done", mp.id);
                 return ERR_BAD_PARAMETER as u32;
             }
-            let data = mem().slice(mp.pixels, processed_bytes(pty, psize) as usize).to_vec();
+            let data = mem()
+                .slice(mp.pixels, processed_bytes(pty, psize) as usize)
+                .to_vec();
             Some((pty, psize, data))
         }
     };
@@ -375,8 +389,16 @@ fn create_texture(c: &mut Cpu) -> u32 {
         Some((ty, size, data)) => {
             let dim = map_size(size);
             // every level the map has
-            let n = if mipmapped(ty) { dim.trailing_zeros() + 1 } else { 1 };
-            (ty, dim, (0..n).map(|k| decode(&data, ty, dim >> k)).collect())
+            let n = if mipmapped(ty) {
+                dim.trailing_zeros() + 1
+            } else {
+                1
+            };
+            (
+                ty,
+                dim,
+                (0..n).map(|k| decode(&data, ty, dim >> k)).collect(),
+            )
         }
     };
     let tex = Tex {
@@ -408,8 +430,11 @@ fn read_look(p: u32, textures: &HashMap<i32, Tex>) -> Look {
     let m = mem();
     let flags = m.rd32(p + 24);
     let name = m.rd32(p + 28) as i32;
-    let texture = (flags & TEXTURE != 0 && name > 0 && textures.contains_key(&name)).then_some(name);
-    let tex_translucent = texture.and_then(|n| textures.get(&n)).is_some_and(|t| t.translucent);
+    let texture =
+        (flags & TEXTURE != 0 && name > 0 && textures.contains_key(&name)).then_some(name);
+    let tex_translucent = texture
+        .and_then(|n| textures.get(&n))
+        .is_some_and(|t| t.translucent);
     // the board's fog colour: (sgl_uint32)(f * 255)
     let fog_colour = [4, 8, 12].map(|o| (f32_at(p + o).clamp(0.0, 1.0) * 255.0) as u8);
     let global_trans = flags & GLOBALTRANS != 0 && m.rd32(p + 96) < 0xf0;
@@ -419,7 +444,11 @@ fn read_look(p: u32, textures: &HashMap<i32, Tex>) -> Look {
         fog: (m.rd32(p) != 0).then(|| m.rd32(p + 16)),
         fog_colour,
         bilinear: flags & BILINEAR != 0,
-        mip_offset: if flags & MIPMAPOFFSET != 0 { m.rd32(p + 100) as i32 } else { 0 },
+        mip_offset: if flags & MIPMAPOFFSET != 0 {
+            m.rd32(p + 100) as i32
+        } else {
+            0
+        },
         cull: m.rd32(p + 20) != 0,
         depth_test: flags & DISABLEZBUFFER == 0,
         translucent: flags & OPAQUE == 0
@@ -569,7 +598,10 @@ fn face(sv: &[SglVertex], flags: u32, global: u32, out: &mut Vec<Vertex>) {
             // on the planes of the first three
             let pi = [0, 1, 2].map(|j| (sv[j].x, sv[j].y, intensity[j]));
             let pf = [0, 1, 2].map(|j| (sv[j].x, sv[j].y, fog[j] * sv[j].inv_w));
-            (plane(pi, v.x, v.y), plane(pf, v.x, v.y) / v.inv_w.max(1e-30))
+            (
+                plane(pi, v.x, v.y),
+                plane(pf, v.x, v.y) / v.inv_w.max(1e-30),
+            )
         };
         Vertex {
             x: v.x,
@@ -655,7 +687,12 @@ fn add_faces(c: &Cpu, corners: u32) {
         let end = s.vertices.len();
         if per_tri {
             for at in (first..end).step_by(3) {
-                s.draws.push(Draw { look, first: at, count: 3, simple: true });
+                s.draws.push(Draw {
+                    look,
+                    first: at,
+                    count: 3,
+                    simple: true,
+                });
             }
             return;
         }
@@ -664,7 +701,12 @@ fn add_faces(c: &Cpu, corners: u32) {
             Some(d) if !look.translucent && d.look == look && d.first + d.count == first => {
                 d.count += end - first;
             }
-            _ => s.draws.push(Draw { look, first, count: end - first, simple }),
+            _ => s.draws.push(Draw {
+                look,
+                first,
+                count: end - first,
+                simple,
+            }),
         }
     });
 }
@@ -683,7 +725,8 @@ fn quads(c: &mut Cpu) -> u32 {
 fn start_of_frame(c: &mut Cpu) -> u32 {
     let ctx = arg(c, 0);
     let m = mem();
-    let sort = ctx != 0 && m.rd32(ctx + 24) & SELECTTRANSSORT != 0 && m.rd32(ctx + 124) == MINZ_SORT;
+    let sort =
+        ctx != 0 && m.rd32(ctx + 24) & SELECTTRANSSORT != 0 && m.rd32(ctx + 124) == MINZ_SORT;
     with(|s| {
         s.vertices.clear();
         s.draws.clear();
@@ -749,7 +792,11 @@ const FUNCTIONS: &[Import] = &[
     ("sgl_delete_device", -1, delete_device),
     ("sgl_use_address_mode", -1, use_address_mode),
     ("sgl_get_free_texture_mem", -1, get_free_texture_mem),
-    ("sgl_get_free_texture_mem_info", -1, get_free_texture_mem_info),
+    (
+        "sgl_get_free_texture_mem_info",
+        -1,
+        get_free_texture_mem_info,
+    ),
     ("sgl_preprocess_texture", -1, preprocess_texture),
     ("sgl_texture_size", -1, texture_size),
     ("sgl_free_pixels", -1, free_pixels),
@@ -810,10 +857,16 @@ mod tests {
     #[test]
     fn texels_round_trip() {
         let px = [0xf8, 0x80, 0x08, 255];
-        assert_eq!(board_texel(texel16(&px, false), false), [0xf8, 0x80, 0x08, 0]);
+        assert_eq!(
+            board_texel(texel16(&px, false), false),
+            [0xf8, 0x80, 0x08, 0]
+        );
         let tp = [0xf0, 0x80, 0x10, 0x11];
         // alpha 0x11 of 255: translucency 15 - 1
-        assert_eq!(board_texel(texel16(&tp, true), true), [0xf0, 0x80, 0x10, 0xe0]);
+        assert_eq!(
+            board_texel(texel16(&tp, true), true),
+            [0xf0, 0x80, 0x10, 0xe0]
+        );
     }
 
     #[test]
@@ -821,10 +874,14 @@ mod tests {
         // 32x32 mipmapped: 1x1 at texel 1 ... 32x32 at 0x156, 0xaac bytes in all
         assert_eq!(level_offset(MAP_16BIT_MM, 32), 0x156);
         assert_eq!(processed_bytes(MAP_16BIT_MM, 0), 2 * (0x156 + 32 * 32));
-        let rgba: Vec<u8> = (0..32 * 32).flat_map(|k| [k as u8, (k >> 2) as u8, 7, 255]).collect();
+        let rgba: Vec<u8> = (0..32 * 32)
+            .flat_map(|k| [k as u8, (k >> 2) as u8, 7, 255])
+            .collect();
         let data = encode(&rgba, MAP_16BIT_MM, 0);
         let back = decode(&data, MAP_16BIT_MM, 32);
-        assert_eq!(back[4 * 33..4 * 33 + 3], board_texel(texel16(&rgba[4 * 33..], false), false)[..3]);
+        assert_eq!(
+            back[4 * 33..4 * 33 + 3],
+            board_texel(texel16(&rgba[4 * 33..], false), false)[..3]
+        );
     }
-
 }

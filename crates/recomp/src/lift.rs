@@ -153,12 +153,12 @@ pub fn unsupported(i: &Instruction) -> Option<String> {
     let ok = match m {
         Mov | Movzx | Movsx | Lea | Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc
         | Dec | Neg | Not | Shl | Sal | Shr | Sar | Rol | Ror | Rcl | Rcr | Push | Pop | Pushad
-        | Popad | Pusha | Popa | Pushfd | Popfd | Pushf | Popf | Lahf | Sahf | Clc | Stc | Cmc | Cld | Std
-        | Xchg | Bt | Bts | Btr | Btc | Cdq | Cwde | Cbw | Cwd | Xlatb | Div | Idiv | Leave
-        | Nop | Wait | Pause | Cli | Sti | Cpuid | Rdtsc | Movsb | Movsw | Movsd | Stosb
-        | Stosw | Stosd | Lodsb | Lodsw | Lodsd | Scasb | Scasw | Scasd | Cmpsb | Cmpsw | Cmpsd
-        | Jmp | Call | Ret | Loop | Loope | Loopne | Jecxz | Jcxz | Int3 | Hlt | Ud2 | Int
-        | Into | Emms | In | Out => true,
+        | Popad | Pusha | Popa | Pushfd | Popfd | Pushf | Popf | Lahf | Sahf | Clc | Stc | Cmc
+        | Cld | Std | Xchg | Bt | Bts | Btr | Btc | Cdq | Cwde | Cbw | Cwd | Xlatb | Div | Idiv
+        | Leave | Nop | Wait | Pause | Cli | Sti | Cpuid | Rdtsc | Movsb | Movsw | Movsd
+        | Stosb | Stosw | Stosd | Lodsb | Lodsw | Lodsd | Scasb | Scasw | Scasd | Cmpsb | Cmpsw
+        | Cmpsd | Jmp | Call | Ret | Loop | Loope | Loopne | Jecxz | Jcxz | Int3 | Hlt | Ud2
+        | Int | Into | Emms | In | Out => true,
         // port input without rep (the gameport)
         Insb | Insw | Insd => !(i.has_rep_prefix() || i.has_repe_prefix() || i.has_repne_prefix()),
         // xmm operands are refused above
@@ -932,7 +932,8 @@ impl<'a, 'f> Lifter<'a, 'f> {
         self.live = live;
         self.joins = joins;
         // the call's next instruction is reached from the inlined `ret`s (the cache is empty)
-        self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(i.ip32()));
+        self.b
+            .set_srcloc(cranelift_codegen::ir::SourceLoc::new(i.ip32()));
         self.inlines.insert(t, inl);
     }
 

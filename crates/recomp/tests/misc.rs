@@ -259,7 +259,11 @@ fn misc() {
 
     let cpu = g.call(8, &[]);
     for (k, r) in [EAX, ECX, EDX, EBX, EBP, ESI, EDI].into_iter().enumerate() {
-        assert_eq!(cpu.r[r], 0xffff_0000 | (k as u32 + 1), "popa into register {r}");
+        assert_eq!(
+            cpu.r[r],
+            0xffff_0000 | (k as u32 + 1),
+            "popa into register {r}"
+        );
     }
     assert_eq!(cpu.r[ESP], 0x0020_0000 - 0x100, "pusha/popa balanced");
 }

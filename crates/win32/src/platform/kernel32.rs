@@ -1352,7 +1352,10 @@ fn signalled(g: &mut Objects, h: u32, take: bool) -> bool {
         // thread that releases and at once takes again kept it: POD's game thread its render
         // lock, the sound thread then waited up to 90 ms for it and the sound had gaps.)
         Some(Obj::Semaphore { count, waiting, .. }) => {
-            let ahead = waiting.iter().position(|&t| t == me).unwrap_or(waiting.len());
+            let ahead = waiting
+                .iter()
+                .position(|&t| t == me)
+                .unwrap_or(waiting.len());
             let s = *count as usize > ahead;
             if s && take {
                 *count -= 1;
@@ -2373,8 +2376,14 @@ fn read_process_memory(c: &mut Cpu) -> u32 {
 /// SearchPathA(path, file, extension, n, buf, &file part): the file (with the extension if it
 /// has none) in the folder given, else in the game's folder; its full path into buf.
 fn search_path(c: &mut Cpu) -> u32 {
-    let (dir, file, ext, n, buf, part) =
-        (arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3), arg(c, 4), arg(c, 5));
+    let (dir, file, ext, n, buf, part) = (
+        arg(c, 0),
+        arg(c, 1),
+        arg(c, 2),
+        arg(c, 3),
+        arg(c, 4),
+        arg(c, 5),
+    );
     let mut name = cstr(file);
     if ext != 0 && !name.rsplit(['\\', '/']).next().unwrap_or("").contains('.') {
         name += &cstr(ext);
@@ -2445,7 +2454,8 @@ fn map_view_of_file(c: &mut Cpu) -> u32 {
     let n = if n == 0 { len } else { (n as u64).min(len) } as u32;
     let p = alloc(n.max(1));
     let pos = g.stream_position().unwrap_or(0);
-    let ok = g.seek(SeekFrom::Start(at)).is_ok() && g.read_exact(mem().slice(p, n as usize)).is_ok();
+    let ok =
+        g.seek(SeekFrom::Start(at)).is_ok() && g.read_exact(mem().slice(p, n as usize)).is_ok();
     let _ = g.seek(SeekFrom::Start(pos));
     drop(g);
     if !ok {
@@ -2465,7 +2475,9 @@ fn unmap_view_of_file(c: &mut Cpu) -> u32 {
     if write {
         let mut g = f.lock().unwrap();
         let pos = g.stream_position().unwrap_or(0);
-        let _ = g.seek(SeekFrom::Start(at)).and_then(|_| g.write_all(mem().slice(p, n as usize)));
+        let _ = g
+            .seek(SeekFrom::Start(at))
+            .and_then(|_| g.write_all(mem().slice(p, n as usize)));
         let _ = g.seek(SeekFrom::Start(pos));
     }
     free(p);

@@ -282,7 +282,9 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
                 let r = items
                     .iter()
                     .copied()
-                    .find(|r| from.0 >= r.0 && from.0 < r.0 + r.2 && from.1 >= r.1 && from.1 < r.1 + r.3)
+                    .find(|r| {
+                        from.0 >= r.0 && from.0 < r.0 + r.2 && from.1 >= r.1 && from.1 < r.1 + r.3
+                    })
                     .or_else(|| nearest(&items, None, None, from, (0, 1)).map(|k| items[k]));
                 if let Some(r) = r {
                     let (x, y) = centre(&r);
@@ -406,7 +408,10 @@ mod tests {
         let now = Instant::now();
         let right = Some((1, 0));
         assert_eq!(repeat(&mut s, right, now), right);
-        assert_eq!(repeat(&mut s, right, now + FIRST_REPEAT - Duration::from_millis(1)), None);
+        assert_eq!(
+            repeat(&mut s, right, now + FIRST_REPEAT - Duration::from_millis(1)),
+            None
+        );
         assert_eq!(repeat(&mut s, right, now + FIRST_REPEAT), right);
         assert_eq!(repeat(&mut s, right, now + FIRST_REPEAT + REPEAT), right);
         assert_eq!(repeat(&mut s, None, now + FIRST_REPEAT + REPEAT), None);
