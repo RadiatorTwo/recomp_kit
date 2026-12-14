@@ -90,6 +90,18 @@ struct Lfb {
 /// pictures into the LFB (photos, video frames) has its pixels of this colour (565: 8, 4, 8)
 /// show what was there before. Such a game's copy can avoid it (one step of green more).
 pub const LFB_UNTOUCHED: u16 = 0x0821;
+/// A grLfbUnlock drawn: the game's pixels as it wrote them (its rows, 16 bits each), how, and
+/// the bands drawn of them (place, size, RGBA). A game that writes the same picture every frame
+/// (Pandemonium's main menu: its background, 640x480, ~1.6 ms to turn and send each time)
+/// has it drawn again as it was.
+struct LfbDrawn {
+    raw: Vec<u8>,
+    mode: u32,
+    lower: bool,
+    res: (u32, u32),
+    bands: Vec<((i32, i32), (u32, u32), Vec<u8>)>,
+}
+
 /// Rows apart that grLfbUnlock still draws in one band.
 const LFB_BAND_GAP: u32 = 8;
 
@@ -361,6 +373,10 @@ struct Glide {
     lfb: Option<Lfb>,
     /// grLfbUnlock's pixels (kept, not made anew each picture)
     lfb_rgba: Vec<u8>,
+    /// the last grLfbUnlock's: what the game wrote and the bands drawn of it (`LfbDrawn`)
+    lfb_last: Option<LfbDrawn>,
+    /// the texture of `blit` holds the last grLfbUnlock's only band
+    blit_holds_lfb: bool,
     /// drawing LFB pixels over the picture: a program and a texture
     blit: (glow::Program, glow::Texture),
     /// the glow's passes, once used (`bloom`)
@@ -1354,6 +1370,8 @@ impl Glide {
                 saved: HashMap::new(),
                 lfb: None,
                 lfb_rgba: Vec::new(),
+                lfb_last: None,
+                blit_holds_lfb: false,
                 blit,
                 bloom: None,
                 fill: None,
@@ -2305,9 +2323,21 @@ impl Glide {
         (w, h): (u32, u32),
         rgba: &[u8],
     ) {
+        self.blit_holds_lfb = false;
+        self.draw_pixels_kept(gl, (x, y), (w, h), Some(rgba));
+    }
+
+    /// As `draw_pixels`; None: the pixels the blit texture holds already.
+    fn draw_pixels_kept(
+        &mut self,
+        gl: &glow::Context,
+        (x, y): (i32, i32),
+        (w, h): (u32, u32),
+        rgba: Option<&[u8]>,
+    ) {
         let rect = [x as f32, y as f32, w as f32, h as f32];
         let screen = [0, 0, self.res.0 as i32, self.res.1 as i32];
-        self.draw_image(gl, rect, (w, h), rgba, screen, false);
+        self.draw_image_kept(gl, rect, (w, h), rgba, screen, false);
     }
 
     /// RGBA pixels (`w` x `h`, rows from the top) stretched over `rect` (x, y from the top,
@@ -2317,9 +2347,24 @@ impl Glide {
     fn draw_image(
         &mut self,
         gl: &glow::Context,
+        rect: [f32; 4],
+        size: (u32, u32),
+        rgba: &[u8],
+        clip: [i32; 4],
+        blend: bool,
+    ) {
+        // (the blit texture no longer holds an LFB's pixels)
+        self.blit_holds_lfb = false;
+        self.draw_image_kept(gl, rect, size, Some(rgba), clip, blend);
+    }
+
+    /// As `draw_image`; `rgba` None: the pixels the blit texture holds already.
+    fn draw_image_kept(
+        &mut self,
+        gl: &glow::Context,
         [x, y, rw, rh]: [f32; 4],
         (w, h): (u32, u32),
-        rgba: &[u8],
+        rgba: Option<&[u8]>,
         clip: [i32; 4],
         blend: bool,
     ) {
@@ -2333,17 +2378,19 @@ impl Glide {
             self.scissor(gl, clip);
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                glow::RGBA8 as i32,
-                w as i32,
-                h as i32,
-                0,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(rgba)),
-            );
+            if let Some(rgba) = rgba {
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    w as i32,
+                    h as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(rgba)),
+                );
+            }
             gl.use_program(Some(prog));
             gl.uniform_1_i32(super::gl::uniform(gl, prog, "img").as_ref(), 0);
             // over the whole target (the view's viewport would cut what lies beside it), the
@@ -2444,6 +2491,42 @@ impl Glide {
             &*m.slice(l.buf + row * LFB_STRIDE, 2 * w as usize)
         };
         let px = |r: &[u8], x: usize| u16::from_le_bytes([r[2 * x], r[2 * x + 1]]);
+        // the same pixels as the last time: its bands again
+        let last = self.lfb_last.take();
+        let alike = last
+            .as_ref()
+            .is_some_and(|d| (d.mode, d.lower, d.res) == (l.mode, l.lower, (w, h)));
+        let (mut raw, last_bands) = last.map_or((Vec::new(), Vec::new()), |d| (d.raw, d.bands));
+        let row_bytes = 2 * w as usize;
+        let mut same = alike && raw.len() == row_bytes * h as usize;
+        raw.resize(row_bytes * h as usize, 0);
+        for y in 0..h {
+            let r = row_of(y);
+            let dst = &mut raw[y as usize * row_bytes..][..row_bytes];
+            if same && dst != r {
+                same = false;
+            }
+            if !same {
+                dst.copy_from_slice(r);
+            }
+        }
+        if same {
+            let one = last_bands.len() == 1;
+            for (at, size, rgba) in &last_bands {
+                // (the blit texture still holds the only band: not sent again)
+                let kept = one && self.blit_holds_lfb;
+                self.draw_pixels_kept(gl, *at, *size, (!kept).then_some(&rgba[..]));
+            }
+            self.blit_holds_lfb = one;
+            self.lfb_last = Some(LfbDrawn {
+                raw,
+                mode: l.mode,
+                lower: l.lower,
+                res: (w, h),
+                bands: last_bands,
+            });
+            return;
+        }
         // only what the game wrote is drawn, in bands of rows (a HUD: a few parts of the
         // screen, ~5000 pixels; the whole screen cost ~0.6 ms a picture, one rectangle around
         // them all ~0.25 ms)
@@ -2459,9 +2542,13 @@ impl Glide {
                 _ => bands.push((a, b, y, y + 1)),
             }
         }
-        let mut rgba = std::mem::take(&mut self.lfb_rgba);
+        // (the bands' buffers of the last time used again)
+        let mut spare: Vec<Vec<u8>> = last_bands.into_iter().map(|b| b.2).collect();
+        spare.push(std::mem::take(&mut self.lfb_rgba));
+        let mut drawn = Vec::with_capacity(bands.len());
         for (x0, x1, y0, y1) in bands {
             let bw = x1 - x0;
+            let mut rgba = spare.pop().unwrap_or_default();
             rgba.clear();
             rgba.resize(bw * (y1 - y0) as usize * 4, 0);
             for (i, y) in (y0..y1).enumerate() {
@@ -2474,9 +2561,19 @@ impl Glide {
                     }
                 }
             }
-            self.draw_pixels(gl, (x0 as i32, y0 as i32), (bw as u32, y1 - y0), &rgba);
+            let (at, size) = ((x0 as i32, y0 as i32), (bw as u32, y1 - y0));
+            self.draw_pixels_kept(gl, at, size, Some(&rgba));
+            drawn.push((at, size, rgba));
         }
-        self.lfb_rgba = rgba;
+        self.blit_holds_lfb = drawn.len() == 1;
+        self.lfb_rgba = spare.pop().unwrap_or_default();
+        self.lfb_last = Some(LfbDrawn {
+            raw,
+            mode: l.mode,
+            lower: l.lower,
+            res: (w, h),
+            bands: drawn,
+        });
     }
 
     /// Texels into the texture at TMU address `addr` (rows `rows` of its top level, or all).

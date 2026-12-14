@@ -274,7 +274,9 @@ In this order:
    that did not change are not uploaded again, and pictures in between only write back the
    pages they changed (`tween::Statics`, write watch).
    grLfbUnlock only draws the bands of rows the game wrote to (Recoil's HUD: the whole buffer
-   cost about 0.6 ms per picture), the font file is looked up once per font (`Path::exists`
+   cost about 0.6 ms per picture) and the same pixels as the last unlock are drawn again
+   without converting and sending them (Pandemonium's main menu copies its whole background
+   into the LFB every frame: 1.6 ms a picture before, 0.05 after), the font file is looked up once per font (`Path::exists`
    opens the file on Windows), and `--sample` also logs the pictures per second. For
    measuring, add a switch to the game that turns pacing off (Recoil: `RUSTCOIL_UNPACED=1`)
    and a replay that leads into the mission.
