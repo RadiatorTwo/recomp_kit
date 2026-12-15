@@ -103,6 +103,7 @@ fn read_into(f: &mut std::fs::File, dst: &mut [u8]) -> usize {
 /// mmioRead(h, buffer, n): the bytes read, -1 for a bad handle.
 fn mmio_read(c: &mut Cpu) -> u32 {
     let (h, buf, n) = (arg(c, 0), arg(c, 1), arg(c, 2));
+    let _memory = super::hold_memory();
     let mut t = files();
     let Some(f) = t.get_mut(&h) else {
         return u32::MAX;

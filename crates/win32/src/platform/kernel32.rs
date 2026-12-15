@@ -2554,16 +2554,23 @@ fn read_file(c: &mut Cpu) -> u32 {
         set_last_error(ERROR_INVALID_HANDLE);
         return 0;
     };
-    let dst = mem().slice(buf, n as usize);
-    let mut f = f.lock().unwrap();
-    let mut got = 0;
-    while got < dst.len() {
-        match f.read(&mut dst[got..]) {
-            Ok(0) => break,
-            Ok(k) => got += k,
-            Err(_) => return 0,
-        }
+    if buf < 0x10000 && n != 0 {
+        log!("ReadFile of {n:#x} bytes to {buf:#x}: no access");
+        set_last_error(998); // ERROR_NOACCESS
+        return 0;
     }
+    // read beside guest memory and put in at once: a picture between logic frames does not
+    // wait for the disk (`hold_memory`)
+    let mut data = Vec::new();
+    let read = (&mut *f.lock().unwrap())
+        .take(n as u64)
+        .read_to_end(&mut data);
+    if read.is_err() {
+        return 0;
+    }
+    let got = data.len();
+    let _memory = super::hold_memory();
+    mem().slice(buf, got).copy_from_slice(&data);
     if done != 0 {
         mem().wr32(done, got as u32);
     }

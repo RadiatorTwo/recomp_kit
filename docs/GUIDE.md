@@ -384,7 +384,9 @@ and the hook's autopilot never took a step (`256 / 0x114 = 0`). Instead
    the heap, put back `heap_range` with a second `Statics`, and its bookkeeping with
    `heap_keep(true)` before and `heap_keep(false)` after. A logic frame whose own picture is
    drawn again at once need not draw: `glide::set_discard(true)` around it. While drawing, `hold_turn(true)`. Otherwise other threads run (audio timers) and
-   their changes are lost too.
+   their changes are lost too. With the heap put back, also `let _memory = hold_memory();`
+   from before `save` until after `restore`: imports run without the turn, and a loading
+   thread's ReadFile would be undone (LESSONS, Threads).
 6. **Data that drawing prepares for the next frame** (terrain with two buffers): pictures in
    between draw from the state before the logic frame's picture was drawn (save it before,
    put it in for the picture in between, put it back afterwards). Otherwise the picture smears.
@@ -736,6 +738,14 @@ exact place out; match by the whole pixel and z, as oow is mostly a constant / z
 own clipping makes new vertices from whole pixels: each lies on an edge of the polygon it got,
 so put it where the exact edge crosses the view's edge. A sky or other fixed-point paths need
 the same. A setting (on by default), off for the original look.
+
+"Textures" in the settings menu does nothing in a game that never filters (no
+grTexFilterMode in `--trace-api`: point sampled). `GlideExt::filter_all` filters all its
+textures (Pandemonium). A background put together from small tiles then shows every tile's edge
+as a hard line, each tile being a texture of its own: hook what draws it, `glide::tiles(true)`
+before and `glide::tiles(false)`, `glide::smooth_tiles(texel, shift)` after, only when
+`glide::filters_all()` (`smooth.rs`: filtered as one picture; `shift` is the scroll's fraction
+in a picture between frames).
 
 Bloom is in the kit (`bloom.rs`, from rustcoil). Call `glide::bloom(rows)` once the 3D views are
 drawn and before the HUD, with the view's rows (rustcoil `cut::bloom`). Add the row

@@ -48,6 +48,14 @@ White. Most apply to any game of that time. Add new ones here.
 - The rest of such swings (phases of seconds, same work a frame) is where Windows puts the
   game thread: on a core's second hyperthread beside another process the recompiled code was
   ~35% slower; pinning it to one core helped (~375 -> ~425 fps) but cannot keep others off.
+- Imports run without the turn, so `hold_turn` does not keep another thread's import out of a
+  picture between frames. Pandemonium loads a level in a thread of its own while the map is
+  drawn: what its ReadFile wrote into the heap during a picture was put back with the picture's
+  changes, and about one start in ten crashed in the level's data. `hold_memory` from keeping
+  the memory to putting it back; ReadFile, mmioRead and the heap take it too. A new thread's argument had
+  the same fault (`guest_call` wrote it to the stack, which lies in the heap, before taking the
+  turn). To prove such a race, slow the import down (a sleep between pieces of the read): the
+  old build then failed nearly every time.
 
 ## x87
 

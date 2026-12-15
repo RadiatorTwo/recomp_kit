@@ -205,7 +205,7 @@ pub fn anti_aliasing() -> Row {
 pub fn textures() -> Row {
     Row::choice(
         "Textures",
-        "Filtering of the textures the game filters",
+        "How textures are smoothed (Original: as the game draws them)",
         || {
             let c = glide::FILTER_CHOICES;
             let text = |n: u32| match n {

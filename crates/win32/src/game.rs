@@ -378,6 +378,12 @@ pub trait GlideExt: Sync {
     fn once(&self, _key: u64) -> bool {
         false
     }
+
+    /// The game never asks for filtered textures (no grTexFilterMode, or always point sampled):
+    /// the settings menu's "Textures" filters all of them, except at "Original".
+    fn filter_all(&self) -> bool {
+        false
+    }
     /// The gamma a frame is shown with, from the game's.
     fn gamma(&self, game: f32) -> f32 {
         game

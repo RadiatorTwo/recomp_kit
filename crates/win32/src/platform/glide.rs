@@ -207,8 +207,8 @@ struct Hd {
     stale: bool,
 }
 
-/// Texture filtering when the game filters: 0 the original (bilinear, no mipmaps),
-/// 1 trilinear mipmaps, 2...16 also anisotropic.
+/// Texture filtering when the game filters (or always, `GlideExt::filter_all`): 0 the original
+/// (bilinear without mipmaps, or not filtered), 1 trilinear mipmaps, 2...16 also anisotropic.
 pub const FILTER_CHOICES: &[u32] = &[0, 1, 2, 4, 8, 16];
 static FILTER: AtomicU32 = AtomicU32::new(16);
 
@@ -383,6 +383,9 @@ struct Glide {
     bloom: Option<super::bloom::Bloom>,
     /// the gaps' filling, once used (`fill_holes`)
     fill: Option<super::fill::Fill>,
+    /// a tiled background is being drawn, point sampled (`tiles`); its filter, once used
+    tiles: bool,
+    smooth: Option<super::smooth::Smooth>,
 }
 
 /// Glide's state, global: a game may draw from more than one thread (Nuclear Strike: its game
@@ -1375,6 +1378,8 @@ impl Glide {
                 blit,
                 bloom: None,
                 fill: None,
+                tiles: false,
+                smooth: None,
             }
         }
     }
@@ -1824,7 +1829,12 @@ impl Glide {
         if self.batch.is_empty() {
             return;
         }
-        let s = self.state;
+        let mut s = self.state;
+        let filter = FILTER.load(Ordering::Relaxed);
+        // a game that never filters: the port's choice does, its soft chroma key edges too
+        s.linear |= filter != 0
+            && !self.tiles
+            && crate::game::game().glide().is_some_and(|x| x.filter_all());
         let fbo = self.draw_fbo(gl);
         let vao = self.local(gl).vao;
         unsafe {
@@ -1848,7 +1858,6 @@ impl Glide {
             }
             let u = &self.uniforms;
             gl.uniform_2_f32(u.space.as_ref(), self.space.0 as f32, self.space.1 as f32);
-            let filter = FILTER.load(Ordering::Relaxed);
             let mipmaps = filter != 0 && s.key & 0xff_ffff == 0;
             gl.uniform_1_i32(u.mipmaps.as_ref(), mipmaps as i32);
             gl.uniform_1_i32(u.tex_a.as_ref(), 1);
@@ -3039,6 +3048,9 @@ fn sst_win_close(_: &mut Cpu) -> u32 {
         if let Some(mut b) = g.bloom.take() {
             b.delete(gl);
         }
+        if let Some(mut s) = g.smooth.take() {
+            s.delete(gl);
+        }
         if let Some(mut f) = g.fill.take() {
             f.delete(gl);
         }
@@ -3607,6 +3619,51 @@ pub fn fill_holes() {
         g.fill
             .get_or_insert_with(|| super::fill::Fill::new(gl))
             .run(gl, out, mask, target, clip);
+    });
+}
+
+/// Whether a background of tiles is to be filtered as one picture (`smooth_tiles`): the textures
+/// are filtered though the game does not ask for it.
+pub fn filters_all() -> bool {
+    FILTER.load(Ordering::Relaxed) != 0
+        && crate::game::game().glide().is_some_and(|x| x.filter_all())
+}
+
+/// What follows is a background of tiles, drawn point sampled for `smooth_tiles` (or no longer).
+pub fn tiles(on: bool) {
+    with(|g, gl| {
+        if g.tiles != on {
+            g.flush(gl);
+            g.tiles = on;
+        }
+    });
+}
+
+/// The background of tiles is drawn (nothing over it yet): filtered across the tiles' edges
+/// (`smooth.rs`). Its texels are `texel` units of the vertices' space large, on a grid through
+/// its origin; the picture is moved by `shift` (those units, less than a texel).
+pub fn smooth_tiles(texel: f32, shift: (f32, f32)) {
+    with(|g, gl| {
+        g.flush(gl);
+        let [x0, y0, x1, y1] = g.clip_box(g.state.clip);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let th = g.target.1;
+        let clip = [x0, th as i32 - y1, x1 - x0, y1 - y0];
+        let ([vx, vy, vw, vh], _) = g.view_rect();
+        let (kx, ky) = (vw / g.space.0 as f32, vh / g.space.1 as f32);
+        // (GL counts y from the bottom)
+        let grid = super::smooth::Grid {
+            origin: (vx, th as f32 - vy - vh + (g.space.1 as f32 % texel) * ky),
+            texel: (texel * kx, texel * ky),
+            shift: (shift.0 * kx, -shift.1 * ky),
+        };
+        let out = g.draw_fbo(gl);
+        let target = g.target;
+        g.smooth
+            .get_or_insert_with(|| super::smooth::Smooth::new(gl))
+            .run(gl, out, target, clip, &grid);
     });
 }
 
