@@ -182,7 +182,9 @@ name the function).
   (rustschweine `d3d.rs`, rust_metal `d3d9/`). Bring them into the framework when a game
   needs them.
 - Screenshots: `--shot=shot.png` (every 0.5 s. `{t}` in the name is replaced by the
-  milliseconds, so every picture is kept), `--window=1280x960`.
+  milliseconds, `{n}` by a number, so every picture is kept), `--window=1280x960`.
+  `--shot-every=ms` sets the interval (0: every picture shown), `--shot-from=ms` the start:
+  motion and single wrong pictures, picture by picture.
 
 **Done when** the main menu on the screenshot looks like the original.
 
@@ -377,7 +379,11 @@ and the hook's autopilot never took a step (`256 / 0x114 = 0`). Instead
 5. **Undo side effects.** After the buffer swap `Statics::save`, after drawing `restore`: the
    game's static data (random generator, helper matrices, counters, HUD state). Exceptions go
    in `left`: lists of a memory manager whose entries live elsewhere (put back, they destroyed
-   the heap). While drawing, `hold_turn(true)`. Otherwise other threads run (audio timers) and
+   the heap), and the game's notes of the graphics state ("colour combine is 5 now"): Glide
+   keeps what the picture set (LESSONS, Game logic and frame rate). If the picture also changes
+   the heap, put back `heap_range` with a second `Statics`, and its bookkeeping with
+   `heap_keep(true)` before and `heap_keep(false)` after. A logic frame whose own picture is
+   drawn again at once need not draw: `glide::set_discard(true)` around it. While drawing, `hold_turn(true)`. Otherwise other threads run (audio timers) and
    their changes are lost too.
 6. **Data that drawing prepares for the next frame** (terrain with two buffers): pictures in
    between draw from the state before the logic frame's picture was drawn (save it before,
@@ -519,6 +525,9 @@ nuclear_rust_strike `wide.rs`.
    function that switches to it. If the game draws the frame only once and afterwards only the
    changed parts, set its "draw everything" flag after every time the render target is created
    again (LESSONS, Drawing once).
+8. **The first picture after a screen change.** The frame gets its shape (`GlideExt::aspect`)
+   at the last swap. After a long load that answer is old and the level's first picture is
+   4:3: call `glide::refit` before it is drawn.
 
 **Done when** in a 16:9 window the rotor or the wheels are round, the terrain reaches the edges,
 HUD and message window are unstretched and menus stay 4:3. Check: switch on and off, the pause

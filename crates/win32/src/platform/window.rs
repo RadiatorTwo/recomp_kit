@@ -912,7 +912,10 @@ fn present_loop(parts: super::gl::SharedParts) {
             let mut p = PRESENTER.lock().unwrap();
             if p.0.is_none() {
                 if let Some((look, drawn)) = unshot.take() {
-                    p = PRESENT_CV.wait_timeout(p, SHOT_EVERY).unwrap().0;
+                    p = PRESENT_CV
+                        .wait_timeout(p, SHOT_EVERY.max(shot_every()))
+                        .unwrap()
+                        .0;
                     if p.0.is_none() {
                         drop(p);
                         if WINDOW_DRAWN.load(Ordering::Relaxed) != drawn {
@@ -947,8 +950,8 @@ fn present_loop(parts: super::gl::SharedParts) {
 
 /// --shot=file.png: the picture shown is written there (as the window shows it), at most
 /// every half second, and at every change of the overlay (for checks without looking). A
-/// `{t}` in the name is replaced by the time since start in ms (as in --input), so every
-/// picture is kept.
+/// `{t}` in the name is replaced by the time since start in ms (as in --input), a `{n}` by the
+/// screenshot's number, so every picture is kept.
 fn shot_path() -> Option<&'static String> {
     static PATH: OnceLock<Option<String>> = OnceLock::new();
     PATH.get_or_init(|| recomp::config::env("SHOT").ok_or(()).ok())
@@ -960,20 +963,49 @@ static LAST_SHOT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// The least time between two screenshots.
 const SHOT_EVERY: Duration = Duration::from_millis(500);
 
+/// `--shot-every=ms`: the least time between two screenshots (0: every picture shown, to look
+/// at motion picture by picture); half a second without it.
+fn shot_every() -> Duration {
+    static EVERY: OnceLock<Duration> = OnceLock::new();
+    *EVERY.get_or_init(|| {
+        recomp::config::env("SHOT_EVERY")
+            .and_then(|v| v.parse().ok())
+            .map_or(SHOT_EVERY, Duration::from_millis)
+    })
+}
+
+/// `--shot-from=ms`: no screenshots before this time since the start (with `--shot-every`
+/// for a short stretch of pictures).
+fn shot_started() -> bool {
+    static FROM: OnceLock<u128> = OnceLock::new();
+    let from = *FROM.get_or_init(|| {
+        recomp::config::env("SHOT_FROM")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    });
+    super::kernel32::start_time().elapsed().as_millis() >= from
+}
+
 fn shot_due(force: bool) -> bool {
     shot_path().is_some()
+        && shot_started()
         && (force
             || LAST_SHOT
                 .lock()
                 .unwrap()
-                .is_none_or(|t| t.elapsed() >= SHOT_EVERY))
+                .is_none_or(|t| t.elapsed() >= shot_every()))
 }
 
 fn write_shot(px: &[u32], w: u32, h: u32) {
     *LAST_SHOT.lock().unwrap() = Some(std::time::Instant::now());
     if let Some(path) = shot_path() {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let t = super::kernel32::start_time().elapsed().as_millis();
-        let _ = std::fs::write(path.replace("{t}", &format!("{t:06}")), png(px, w, h));
+        let name = path
+            .replace("{t}", &format!("{t:06}"))
+            .replace("{n}", &format!("{n:05}"));
+        let _ = std::fs::write(name, png(px, w, h));
     }
 }
 

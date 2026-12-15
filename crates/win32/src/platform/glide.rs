@@ -2012,6 +2012,9 @@ impl Glide {
 
     /// Add vertices (GrVertex at guest addresses) as primitives of `mode`.
     fn add(&mut self, gl: &glow::Context, mode: u32, verts: &[u32]) {
+        if discarding() {
+            return;
+        }
         let m = mem();
         if let (1 | 2, &[a, b, c]) = (self.cull, verts) {
             // Glide's signed area (in its own y direction): negative or positive ones are culled
@@ -3055,7 +3058,24 @@ fn sst_win_close(_: &mut Cpu) -> u32 {
     1
 }
 
+/// Drawing left out (`set_discard`).
+static DISCARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Leave out the game's drawing (clears, primitives, linear frame buffer writes, the swap)
+/// while its state and textures still go on as it sets them: a logic frame whose picture is
+/// drawn again afterwards (pictures between logic frames, GUIDE 8b).
+pub fn set_discard(on: bool) {
+    DISCARD.store(on, Ordering::Relaxed);
+}
+
+fn discarding() -> bool {
+    DISCARD.load(Ordering::Relaxed)
+}
+
 fn buffer_clear(c: &mut Cpu) -> u32 {
+    if discarding() {
+        return 0;
+    }
     let (color, depth) = (argb(arg(c, 0)), arg(c, 2) & 0xffff);
     with(|g, gl| {
         g.flush(gl);
@@ -3260,6 +3280,9 @@ fn lfb_unlock(_: &mut Cpu) -> u32 {
 /// grLfbWriteRegion(buffer, x, y, source format, w, h, stride, data): source formats 565 (0),
 /// 555 (1), 1555 (2), 888 (4), 8888 (5).
 fn lfb_write_region(c: &mut Cpu) -> u32 {
+    if discarding() {
+        return 1;
+    }
     let (x, y, fmt, w, h, stride, data) = (
         arg(c, 1),
         arg(c, 2),
@@ -3387,6 +3410,9 @@ fn fog_generate_exp(c: &mut Cpu) -> u32 {
 }
 
 fn buffer_swap(_: &mut Cpu) -> u32 {
+    if discarding() {
+        return 0;
+    }
     super::sample::start();
     let shown = with(|g, gl| {
         g.flush(gl);
@@ -3406,11 +3432,17 @@ fn buffer_swap(_: &mut Cpu) -> u32 {
         }
         super::window::show_texture(tex, w, h, gamma);
         // the next frame follows the window
-        let (ww, wh) = super::display::render_size();
-        let a = aspect(Some(ww as f32 / wh.max(1) as f32));
-        with(|g, gl| g.resize(gl, a, wh));
+        refit();
     }
     0
+}
+
+/// Size the frame about to be drawn anew (`GlideExt::aspect` gives another answer now): else it
+/// keeps the size it got at the last swap. Only between frames.
+pub fn refit() {
+    let (ww, wh) = super::display::render_size();
+    let a = aspect(Some(ww as f32 / wh.max(1) as f32));
+    with(|g, gl| g.resize(gl, a, wh));
 }
 
 /// The coordinate space of the vertices that follow (None: screen pixels).

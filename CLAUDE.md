@@ -134,7 +134,8 @@ EXE's function list belongs in the game's repository, not here).
   (`launcher::Look`, plain egui by default; template `launcher/src/look.rs`). GUIDE 8g. Not
   in the template's workspace (its launcher is a workspace of its own); explicit version.
 - `crates/tools`: `rtools` (imports, missing, simd (MMX/SSE/3DNow! instructions by feature, and
-  the CPUID calls: which faster paths a game or DLL has), dis, at, smc, dialogs, iso, movie, vermap).
+  the CPUID calls: which faster paths a game or DLL has), dis, at, smc, dialogs, iso, movie, vermap,
+  vermatch).
 - `examples/fcop_plain`: Future Cop with only its `Identity`, patch table and function list
   (lib.rs; `launcher/` its launcher in the plain look)
   (read at run time from `--functions`, default ../future_rust_cop/data/functions.json): the

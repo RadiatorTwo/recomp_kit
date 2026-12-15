@@ -401,6 +401,16 @@ pub fn mci_send_string(c: &mut Cpu) -> u32 {
                 st.from = position(st.format, to, tracks);
             }
         }
+        // "sysinfo cdaudio quantity", "sysinfo cdaudio name 1" (Pandemonium! asks for the
+        // device's name and sends its commands to it): one device, named by its type
+        "sysinfo" => match rest.first().copied() {
+            Some("quantity") => answer("1"),
+            Some("name") => answer("cdaudio"),
+            _ => {
+                log!("warn: mciSendStringA({cmd:?}): sysinfo item not supported");
+                return MCIERR_UNRECOGNIZED_COMMAND;
+            }
+        },
         "pause" => super::dsound::cd_pause(true),
         "resume" => super::dsound::cd_pause(false),
         "set" => {

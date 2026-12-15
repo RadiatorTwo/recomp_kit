@@ -108,8 +108,12 @@ pub fn run(a: &[String]) {
         }
         v
     };
-    let us = Image::load(Path::new(plain[0])).unwrap();
-    let ot = Image::load(Path::new(plain[1])).unwrap();
+    let &[us, ot] = plain.as_slice() else {
+        eprintln!("usage: rtools vermatch <reference exe> <other exe> [--seeds <file>]");
+        std::process::exit(2);
+    };
+    let us = Image::load(Path::new(us)).unwrap();
+    let ot = Image::load(Path::new(ot)).unwrap();
     let seeds: Vec<u32> = a
         .windows(2)
         .find(|w| w[0] == "--seeds")

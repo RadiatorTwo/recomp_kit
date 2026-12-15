@@ -369,6 +369,11 @@ White. Most apply to any game of that time. Add new ones here.
   (GetWindowsDirectoryA, below the game folder); writing only inside the game folder. A path
   in the installed game's folder (an .ini's "Directory=") is the game folder (`host_path`).
 
+- Registry value names may end in a space: Pandemonium 2 saves its games as "Game1 ".
+  `registry.txt` cut it off when loading, so the saved games were gone after a restart (not
+  within the run: test saving across a restart). It is written when the game closes a key it
+  changed, not only at the end: a killed run keeps them.
+
 ## Discovery
 
 - MSVC puts jump tables right after `_exit` calls: decoding must stop at a table's bytes.
@@ -526,6 +531,13 @@ White. Most apply to any game of that time. Add new ones here.
 - A logic frame's own picture drawn after a swap less than a period before the frame was due
   showed the game earlier than `alpha` can (cut to 0): steps alternated (1.80 and 1.54 degrees
   at 120 Hz). Draw pictures until one is shown at the due time (`LogicClock::frame`).
+- A game remembers what it set Glide to and skips calls that change nothing. Putting its data
+  back after a picture between frames puts these notes back, but not Glide: they disagree as
+  soon as two pictures end differently. Pandemonium 2 had one picture with a black sky each
+  time its HUD had slid out. Look for a compare with a variable before grColorCombineFunction,
+  grChromakeyMode and the like, and put those variables in `Statics.left`.
+- Such a single wrong picture hardly shows by looking: take every picture
+  (`--shot-every=25 --shot-from=...`) and count its black pixels.
 
 ## Widescreen
 

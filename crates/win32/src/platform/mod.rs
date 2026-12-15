@@ -238,7 +238,10 @@ pub fn alloc(size: u32) -> u32 {
 }
 
 pub fn alloc_aligned(size: u32, align: u32) -> u32 {
-    let p = lock(&HEAP).alloc(size, align);
+    let mut h = lock(&HEAP);
+    keep_before_change(&h);
+    let p = h.alloc(size, align);
+    drop(h);
     if p != 0 {
         mem().slice(p, size as usize).fill(0);
     }
@@ -370,6 +373,45 @@ impl MemoryCopy {
     }
 }
 
+/// The heap's arena as far as it is used (start, top): what a picture between logic frames
+/// puts back besides the game's static data (`tween::Statics`).
+pub fn heap_range() -> (u32, u32) {
+    (ARENA_LO, lock(&HEAP).top)
+}
+
+/// The heap's bookkeeping as it was before its first change since `heap_keep(true)` (None:
+/// unchanged), and whether it is being kept.
+static HEAP_KEPT: Mutex<(bool, Option<Heap>)> = Mutex::new((false, None));
+
+fn keep_before_change(h: &Heap) {
+    let mut k = lock(&HEAP_KEPT);
+    if k.0 && k.1.is_none() {
+        k.1 = Some(h.clone());
+    }
+}
+
+/// Keep the heap's bookkeeping (`on`), then put it back as it was (`!on`): a picture between
+/// logic frames puts back the memory it changed (`tween::Statics` over `heap_range`), so a
+/// block it took or gave back must be given back or taken again too. Copied only at the first
+/// change. Returns whether there was one.
+pub fn heap_keep(on: bool) -> bool {
+    let mut k = lock(&HEAP_KEPT);
+    if on {
+        *k = (true, None);
+        return false;
+    }
+    k.0 = false;
+    let Some(old) = k.1.take() else {
+        return false;
+    };
+    let mut h = lock(&HEAP);
+    // (the arena stays mapped as far as it is now)
+    let mapped = h.mapped.max(old.mapped);
+    *h = old;
+    h.mapped = mapped;
+    true
+}
+
 /// For a savestate's fingerprint: the heap's blocks.
 pub fn heap_blocks() -> Vec<(u32, u32)> {
     lock(&HEAP).used.iter().map(|(&a, &s)| (a, s)).collect()
@@ -378,6 +420,7 @@ pub fn heap_blocks() -> Vec<(u32, u32)> {
 /// Free a block from `alloc`; anything else is ignored (returns false).
 pub fn free(p: u32) -> bool {
     let mut h = lock(&HEAP);
+    keep_before_change(&h);
     match h.used.remove(&p) {
         Some(s) => {
             h.put_free(p, s);
