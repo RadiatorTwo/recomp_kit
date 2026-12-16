@@ -2105,7 +2105,7 @@ impl Glide {
             );
             // the game's own place for the vertex (one more precise than Glide got)
             let (x, y) = ext
-                .and_then(|e| e.vertex(x, y, f32::from_bits(m.rd32(v + 0x20))))
+                .and_then(|e| e.vertex(v, x, y, f32::from_bits(m.rd32(v + 0x20))))
                 .unwrap_or((x, y));
             (x, flip.map_or(y, |h| h - y))
         };

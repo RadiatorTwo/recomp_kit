@@ -733,11 +733,16 @@ Wobbling polygons (as on a PlayStation): many games of the time project their ve
 whole pixels, so every vertex jumps from pixel to pixel as the camera moves. Check what Glide
 gets (x and y with no fraction). The fix in rust_pod_gold (`subpixel.rs`): hook the projection,
 let it run, compute the exact places again (keep the fraction, use an exact 1/z where the game
-takes a table), and give them back through `GlideExt::vertex` (Glide's x, y and oow in, the
-exact place out; match by the whole pixel and z, as oow is mostly a constant / z). The game's
+takes a table), and give them back through `GlideExt::vertex` (the vertex's address,
+Glide's x, y and oow in, the exact place out; match by the whole pixel and z, as oow is mostly a constant / z). The game's
 own clipping makes new vertices from whole pixels: each lies on an edge of the polygon it got,
 so put it where the exact edge crosses the view's edge. A sky or other fixed-point paths need
 the same. A setting (on by default), off for the original look.
+The whole pixel alone does not tell a polygon's corners apart: small polygons (a figure's shoes)
+have two corners at the same pixel, both got the first one's exact place, and gaps opened to the
+next polygon (Pandemonium). Tell them apart by the GrVertex's address (where the game's drawer
+builds each corner, often on its stack) and keep the pixel as a check. Look for an order of its
+own for mirrored polygons. Count the vertices not placed exactly: it should be 0.
 
 "Textures" in the settings menu does nothing in a game that never filters (no
 grTexFilterMode in `--trace-api`: point sampled). `GlideExt::filter_all` filters all its
