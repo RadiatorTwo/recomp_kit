@@ -691,7 +691,9 @@ menu screen for it (rustemonium: violet panels, gold frames, magenta buttons, te
 ## 8g. The launcher
 
 `crates/launcher` (egui): a program next to the game's that installs the game from a CD image
-the player picks (`setup::install_image`; one found in `game_files` or next to it is offered),
+the player picks (`setup::install_image`; one found in `game_files` or next to it is offered)
+or from the game's CD in a drive ("CD in D:\" for each drive with a disc, "Drive" for a drive or
+a folder with a copied CD: `setup::install_disc`; the game's CD in a drive is offered too),
 shows the pages of `Game::options` as tabs (outside the game: each row's choices and the one
 saved, `Row::saved_choices` / `choose_saved`, saved at once; before the game is set up too:
 into `game_files/<Identity::folder>`, made at the first change, where the install puts the game
@@ -732,7 +734,9 @@ the game's program. `launcher::Plain` is egui's own look, for a port that has no
 - Installation: `Identity::required` (what must lie next to the EXE), `game_files` (what moves
   along: sounds, fonts, save games), `video_marker` (a file in the CD's video folder). Setup
   takes a CD image (.cue/.bin, .iso, .img, .mdf, ISO 9660/Joliet or UDF, also 2448-byte sectors
-  with subchannel), a copied CD or an installed game folder. If the CD holds the game only in
+  with subchannel), the CD in a drive (`setup::found_disc`: a drive whose disc holds the EXE of
+  a known version, copied file by file under `.part`, the EXE last), a copied CD or an
+  installed game folder. If the CD holds the game only in
   an InstallShield archive (data1.cab, maybe data1.hdr), `cab_left_out` gives the file groups
   that are not installed (uninstaller, drivers, the videos if the CD also has them loose.
   `rtools iscab data1.cab` lists the groups). Setup then unpacks the archive itself (file by
@@ -743,8 +747,14 @@ the game's program. `launcher::Plain` is egui's own look, for a port that has no
   0x42e78a). CD music: taken once from a .cue with its .bin files as Ogg Vorbis into
   `game_files/Music` (`music.rs`: `trackNN.ogg`, `tracks.txt` with every track's type and
   length written last; `setup::music` at the launcher's install and at every start while it
-  is missing: the .cue in `game_files` (6 levels deep) or next to the program). After that the
-  image is not needed for the music; `cdaudio.rs` plays only these files. The CD device answers `mciSendCommandA` and
+  is missing: the .cue in `game_files` (6 levels deep) or next to the program), or read raw
+  from the game's CD in a drive (`cdrom.rs`: Windows IOCTL_CDROM_READ_TOC and RAW_READ on
+  `\\.\D:`, Linux CDROMREADTOCENTRY and CDROMREADAUDIO on the device /proc/mounts names;
+  `music::from_disc`: one track after the other, each encoded on its own thread while the next
+  is read, a track to the next one's start as a CD player plays it; a failed run of sectors is
+  read again sector by sector). A copied CD has no music (its audio tracks are not files).
+  `music::tests::disc_as_image` checks `from_disc` against a disc made of an image's tracks.
+  After that the image or CD is not needed for the music; `cdaudio.rs` plays only these files. The CD device answers `mciSendCommandA` and
   `mciSendStringA` ("open cdaudio", "set cdaudio time format msf", "play cdaudio from .. to
   ..", "status cdaudio ..."). The string form knows only the device type `cdaudio`, no
   aliases. CD music and the game's sounds are one digital sum (a sound card added them after

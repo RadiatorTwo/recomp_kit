@@ -1,6 +1,6 @@
-//! A launcher for a game recompiled with recomp, in egui: it installs the game from a CD image,
-//! shows the port's settings (the pages of `Game::options`, outside the game: what they save
-//! in the registry), backs up saves and starts the game. What it does is the same for every
+//! A launcher for a game recompiled with recomp, in egui: it installs the game from its CD or an
+//! image of it, shows the port's settings (the pages of `Game::options`, outside the game: what
+//! they save in the registry), backs up saves and starts the game. What it does is the same for every
 //! game; how it looks is the game's own (`Look`).
 //!
 //! A game's launcher is a program of its own next to the game's (`launcher/` in the template):
@@ -111,8 +111,10 @@ enum Msg {
     /// the game is set up: its EXE
     Installed(PathBuf),
     Launched,
-    /// a CD image found next to the launcher or in game_files
+    /// a CD image found next to the launcher or in game_files, or the game's CD in a drive
     Found(PathBuf),
+    /// the CD drives with a disc in them
+    Drives(Vec<PathBuf>),
 }
 
 struct Status {
@@ -138,6 +140,8 @@ struct App {
     ctx: egui::Context,
     /// the restore waiting for the player's yes
     ask_restore: bool,
+    /// the CD drives with a disc in them (before the game is set up)
+    drives: Vec<PathBuf>,
 }
 
 impl App {
@@ -160,6 +164,7 @@ impl App {
             rx,
             ctx: ctx.clone(),
             ask_restore: false,
+            drives: Vec::new(),
         };
         match win32::setup::installed(&win32::setup::root()) {
             Some(exe) => app.installed(exe),
@@ -184,10 +189,20 @@ impl App {
             .filter(|p| !p.rows.is_empty())
             .collect();
         app.refresh_backups();
+        if app.exe.is_none() {
+            // a drive with no disc can take seconds to answer
+            let (tx, ctx) = (app.tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::Drives(win32::cdrom::drives()));
+                ctx.request_repaint();
+            });
+        }
         if app.exe.is_none() && app.settings.image.is_empty() {
             let (tx, ctx) = (app.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
-                if let Some(p) = win32::setup::found_image(&win32::setup::root()) {
+                let root = win32::setup::root();
+                if let Some(p) = win32::setup::found_image(&root).or_else(win32::setup::found_disc)
+                {
                     let _ = tx.send(Msg::Found(p));
                     ctx.request_repaint();
                 }
@@ -246,14 +261,22 @@ impl App {
                     Some(exe) => exe,
                     None => {
                         if image.as_os_str().is_empty() {
-                            return Err("Choose an image of the game's CD first.".to_string());
+                            return Err(
+                                "Choose the game's CD (its drive) or an image of it first."
+                                    .to_string(),
+                            );
                         }
                         let (tx, ctx) = (tx.clone(), ctx.clone());
                         win32::splash::set_listener(Some(Box::new(move |t: &str| {
                             let _ = tx.send(Msg::Progress(t.to_string()));
                             ctx.request_repaint();
                         })));
-                        let exe = win32::setup::install_image(&image, &win32::setup::root());
+                        // a folder: a CD drive, a copied CD or an installed game
+                        let exe = if image.is_dir() {
+                            win32::setup::install_disc(&image, &win32::setup::root())
+                        } else {
+                            win32::setup::install_image(&image, &win32::setup::root())
+                        };
                         win32::splash::set_listener(None);
                         let exe = exe?;
                         send(Msg::Installed(exe.clone()));
@@ -320,6 +343,7 @@ impl App {
                     self.busy = false;
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+                Msg::Drives(d) => self.drives = d,
                 Msg::Found(p) => {
                     if self.settings.image.is_empty() {
                         self.settings.image = p.display().to_string();
@@ -345,21 +369,44 @@ impl App {
         match self.game_dir() {
             Some(dir) => look.note(ui, &format!("Installed in {}", dir.display())),
             None => {
-                look.note(ui, "An image of the game's CD (.cue with its .bin files, .iso, .bin, .img, .mdf): the game and its music installed at the first Play, the image never changed.");
+                look.note(ui, "The game's CD in a drive, or an image of it (.cue with its .bin files, .iso, .bin, .img, .mdf): the game and its music installed at the first Play, the CD or image never changed.");
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.image)
-                            .desired_width(ui.available_width() - 120.0)
-                            .hint_text("No image chosen"),
+                            .desired_width(ui.available_width() - 220.0)
+                            .hint_text("No CD or image chosen"),
                     );
-                    if look.button(ui, "Browse").clicked()
+                    if look
+                        .button(ui, "Image")
+                        .on_hover_text("Choose an image of the CD")
+                        .clicked()
                         && let Some(p) = rfd::FileDialog::new()
                             .add_filter("CD image", &["cue", "iso", "bin", "img", "mdf"])
                             .pick_file()
                     {
                         self.settings.image = p.display().to_string();
                     }
+                    if look
+                        .button(ui, "Drive")
+                        .on_hover_text("Choose the CD's drive (or a folder with a copy of the CD)")
+                        .clicked()
+                        && let Some(p) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.settings.image = p.display().to_string();
+                    }
                 });
+                // the drives with a disc in them: one click chooses one
+                let drives = self.drives.clone();
+                if !drives.is_empty() {
+                    ui.horizontal(|ui| {
+                        for d in drives {
+                            let text = format!("CD in {}", d.display());
+                            if look.button(ui, &text).clicked() {
+                                self.settings.image = d.display().to_string();
+                            }
+                        }
+                    });
+                }
                 if look.button(ui, "Install").clicked() {
                     install = true;
                 }

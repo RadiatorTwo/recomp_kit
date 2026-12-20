@@ -8,7 +8,7 @@ Linux. Extracted from [Future Cop: L.A.P.D. in Rust](https://github.com/Radiator
 - `crates/recomp`: discovery, x86 → Cranelift lifter (x87 included), self-modifying code, JIT
   with a cache, runtime
 - `crates/win32`: kernel32, user32, gdi32, advapi32, DirectDraw, DirectSound, DirectInput,
-  DirectShow (MPEG-1), DirectPlay, Glide, dialogs, gamepad, setup from CD images
+  DirectShow (MPEG-1), DirectPlay, Glide, dialogs, gamepad, setup from CDs and CD images
 - `crates/tools`: the `rtools` program for imports, unsupported instructions, disassembly, SMC, dialogs, CD
   images, movies, version maps
 - `template/`: a new game project (`tools/new-game.ps1`). The project gets its own copy of

@@ -270,6 +270,12 @@ Found by comparing each port's `crates/` with the kit's history. Done: the four 
   (Future Cop makes three effects and plays none: still); the F10 rows with the scripted pad
   (Y and Start bound, `Move it...` waits past RT, B gives up). Not checked: a real wheel and
   real motors (none here), Linux.
+- [x] From rustemonium (2026-12-20): setup from the game's CD in a drive (`cdrom.rs`, Windows
+  and Linux; `setup::found_disc`, `install_disc`, `from_folder`; `music::from_disc`; the
+  launcher's "CD in D:\" and "Drive"). Checked in rustemonium: an empty folder with only the
+  .cue/.bin, the data track as an ISO mounted as a drive (files the same, TOC read, main menu),
+  `music::tests::disc_as_image`. Not checked: a real CD drive (none here), Linux, the
+  launcher's buttons clicked.
 - [ ] Into the kit, later: slider rows and mouse speed (expendable_rust), tabs in several lines
   and stick directions as bindings (rust_pod_gold), relative mouse motion in recordings
   (rustcoil), checkpoints in recordings (rust_ignition), `glide::set_columns` (ultimate_race_rust),

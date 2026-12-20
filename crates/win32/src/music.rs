@@ -196,7 +196,13 @@ pub fn extract(cue: &Path, dir: &Path, progress: &dyn Fn(u64)) -> Result<(), Str
             .filter(|(_, t)| t.audio)
             .map(|(k, t)| {
                 let done = &done;
-                s.spawn(move || encode(t, &file(dir, k as u32 + 1), done))
+                s.spawn(move || {
+                    let fail = |e: std::io::Error| format!("{}: {e}", t.file.display());
+                    let mut src = std::fs::File::open(&t.file).map_err(fail)?;
+                    src.seek(SeekFrom::Start(t.start)).map_err(fail)?;
+                    let mut read = |b: &mut [u8]| src.read_exact(b).map_err(fail);
+                    encode(t.sectors, &mut read, &file(dir, k as u32 + 1), done)
+                })
             })
             .collect();
         while !work.iter().all(|w| w.is_finished()) {
@@ -205,28 +211,108 @@ pub fn extract(cue: &Path, dir: &Path, progress: &dyn Fn(u64)) -> Result<(), Str
         }
         work.into_iter().try_for_each(|w| w.join().unwrap())
     })?;
+    let list: Vec<(bool, u32)> = tracks.iter().map(|t| (t.audio, t.sectors)).collect();
+    write_list(dir, &list)
+}
+
+/// `tracks.txt`: each track's number, type and length in sectors.
+fn write_list(dir: &Path, tracks: &[(bool, u32)]) -> Result<(), String> {
     let list: String = tracks
         .iter()
         .enumerate()
-        .map(|(k, t)| {
+        .map(|(k, (audio, sectors))| {
             format!(
-                "{} {} {}\n",
+                "{} {} {sectors}\n",
                 k + 1,
-                if t.audio { "audio" } else { "data" },
-                t.sectors
+                if *audio { "audio" } else { "data" },
             )
         })
         .collect();
     std::fs::write(dir.join(LIST), list).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// One audio track into the Ogg Vorbis file `out` (under another name until it is whole),
-/// counting the sectors done in `done`.
-fn encode(t: &CueTrack, out: &Path, done: &AtomicU64) -> Result<(), String> {
+/// Convert the audio tracks of the CD in a drive into `dir`. The drive reads one track after the
+/// other (it reads fastest in order); each track is encoded on a thread of its own while the
+/// next is read. A track runs to the next one's start (with its pause before it, as a CD player
+/// plays it). `progress` is called on this thread with the percentage done.
+pub fn from_disc(
+    disc: &mut dyn crate::cdrom::Disc,
+    dir: &Path,
+    progress: &dyn Fn(u64),
+) -> Result<(), String> {
+    let (toc, end) = disc.toc()?;
+    let tracks: Vec<(bool, u32, u32)> = toc
+        .iter()
+        .enumerate()
+        .map(|(k, t)| {
+            let next = toc.get(k + 1).map_or(end, |n| n.start);
+            (t.audio, t.start, next.saturating_sub(t.start))
+        })
+        .collect();
+    if !tracks.iter().any(|t| t.0) {
+        return Err("the CD in the drive has no audio tracks".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let total = tracks
+        .iter()
+        .filter(|t| t.0)
+        .map(|t| t.2 as u64)
+        .sum::<u64>()
+        .max(1);
+    let done = AtomicU64::new(0);
+    // a second of sound a message
+    const STEP: u32 = 75;
+    std::thread::scope(|s| -> Result<(), String> {
+        let mut work = Vec::new();
+        let result = (|| {
+            for (k, &(audio, start, sectors)) in tracks.iter().enumerate() {
+                if !audio {
+                    continue;
+                }
+                let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(STEP as usize);
+                let done = &done;
+                work.push(s.spawn(move || {
+                    let mut read = |b: &mut [u8]| {
+                        let got = rx
+                            .recv()
+                            .map_err(|_| "the CD could not be read".to_string())?;
+                        b.copy_from_slice(&got);
+                        Ok(())
+                    };
+                    encode(sectors, &mut read, &file(dir, k as u32 + 1), done)
+                }));
+                let mut at = 0;
+                while at < sectors {
+                    let n = (sectors - at).min(STEP);
+                    let mut buf = vec![0u8; n as usize * SECTOR as usize];
+                    disc.read_audio(start + at, n, &mut buf)?;
+                    // the encoder gone: its error is the one told
+                    if tx.send(buf).is_err() {
+                        break;
+                    }
+                    at += n;
+                    progress(done.load(Ordering::Relaxed) * 100 / total);
+                }
+            }
+            Ok(())
+        })();
+        // the encoders end when their channels close (on an error: with what they had)
+        let encoded = work.into_iter().try_for_each(|w| w.join().unwrap());
+        result.and(encoded)
+    })?;
+    let list: Vec<(bool, u32)> = tracks.iter().map(|t| (t.0, t.2)).collect();
+    write_list(dir, &list)
+}
+
+/// One audio track of `sectors` sectors, given by `read` a second at a time, into the Ogg Vorbis
+/// file `out` (under another name until it is whole), counting the sectors done in `done`.
+fn encode(
+    sectors: u32,
+    read: &mut dyn FnMut(&mut [u8]) -> Result<(), String>,
+    out: &Path,
+    done: &AtomicU64,
+) -> Result<(), String> {
     let fail = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
-    let mut src = std::fs::File::open(&t.file).map_err(|e| fail(&t.file, &e))?;
-    src.seek(SeekFrom::Start(t.start))
-        .map_err(|e| fail(&t.file, &e))?;
     let part = out.with_extension("part");
     let sink = std::io::BufWriter::new(std::fs::File::create(&part).map_err(|e| fail(&part, &e))?);
     let mut enc = vorbis_rs::VorbisEncoderBuilder::new_with_serial(
@@ -244,11 +330,11 @@ fn encode(t: &CueTrack, out: &Path, done: &AtomicU64) -> Result<(), String> {
     const STEP: u32 = 75;
     let mut buf = vec![0u8; STEP as usize * SECTOR as usize];
     let (mut l, mut r) = (Vec::new(), Vec::new());
-    let mut left = t.sectors;
+    let mut left = sectors;
     while left > 0 {
         let n = left.min(STEP);
         let bytes = &mut buf[..n as usize * SECTOR as usize];
-        src.read_exact(bytes).map_err(|e| fail(&t.file, &e))?;
+        read(bytes)?;
         l.clear();
         r.clear();
         for f in bytes.chunks_exact(4) {
@@ -296,5 +382,74 @@ mod tests {
         let snr = 10.0 * (sig / err).log10();
         println!("track 2: SNR {snr:.1} dB");
         assert!(snr > 15.0);
+    }
+
+    /// A drive's disc made of a cue sheet's tracks, one after the other (each track's sectors
+    /// from its INDEX 01 on): what `from_disc` reads from a real drive.
+    struct CueDisc(Vec<CueTrack>, Vec<u32>);
+
+    impl crate::cdrom::Disc for CueDisc {
+        fn toc(&mut self) -> Result<(Vec<crate::cdrom::Track>, u32), String> {
+            let t = self
+                .0
+                .iter()
+                .zip(&self.1)
+                .map(|(t, &start)| crate::cdrom::Track {
+                    start,
+                    audio: t.audio,
+                })
+                .collect();
+            Ok((t, self.1.last().unwrap() + self.0.last().unwrap().sectors))
+        }
+
+        fn read_audio(&mut self, lba: u32, n: u32, buf: &mut [u8]) -> Result<(), String> {
+            let k = self.1.iter().rposition(|&s| s <= lba).unwrap();
+            let t = &self.0[k];
+            assert!(lba + n <= self.1[k] + t.sectors, "a read across tracks");
+            let mut f = std::fs::File::open(&t.file).map_err(|e| e.to_string())?;
+            f.seek(SeekFrom::Start(t.start + (lba - self.1[k]) as u64 * SECTOR))
+                .map_err(|e| e.to_string())?;
+            f.read_exact(buf).map_err(|e| e.to_string())
+        }
+    }
+
+    /// The music from a drive (here a disc made of the image's tracks) as from the image: the
+    /// same tracks.txt, every track's sound the image's (needs the player's files in game_files).
+    #[test]
+    #[ignore]
+    fn disc_as_image() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../game_files");
+        let cue = find_cue(&root, 0).unwrap();
+        let tracks = parse_cue(&cue);
+        let starts = tracks
+            .iter()
+            .scan(0, |at, t| {
+                let s = *at;
+                *at += t.sectors;
+                Some(s)
+            })
+            .collect();
+        let out = std::env::temp_dir().join("recomp_disc_as_image");
+        let _ = std::fs::remove_dir_all(&out);
+        let mut disc = CueDisc(parse_cue(&cue), starts);
+        from_disc(&mut disc, &out, &|_| {}).unwrap();
+        let image = std::env::temp_dir().join("recomp_disc_as_image_cue");
+        if !done(&image) {
+            extract(&cue, &image, &|_| {}).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(out.join(LIST)).unwrap(),
+            std::fs::read_to_string(image.join(LIST)).unwrap()
+        );
+        for (k, t) in tracks.iter().enumerate().filter(|(_, t)| t.audio) {
+            let n = k as u32 + 1;
+            assert_eq!(
+                decode(&out, n, t.sectors).unwrap(),
+                decode(&image, n, t.sectors).unwrap(),
+                "track {n}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&out);
+        let _ = std::fs::remove_dir_all(&image);
     }
 }

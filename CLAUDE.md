@@ -108,7 +108,8 @@ game can use. A game is checked in its own port; the kit by its own tests and th
 - `crates/win32`: the Windows layer (from future_rust_cop's `platform/`, without its
   game modules): `game.rs` (`Identity`, the `Game` trait and its extension traits
   `DialogExt`, `GlideExt`; `game()` / `id()` give the running game), `run.rs` (the program's
-  start: setup, compile with cache, run), `setup.rs` (game files, CD images), `splash.rs`,
+  start: setup, compile with cache, run), `setup.rs` (game files, CDs and CD images), `cdrom.rs` (a CD in a drive: TOC, raw
+  audio), `splash.rs`,
   `iso.rs`, `mpeg/`, `platform/` (kernel32, user32, gdi32, advapi32, ddraw, dsound, dinput
   (gamepads, and the system keyboard and mouse with GetDeviceData; on Windows DualSense pads
   over HID, `dualsense.rs`; a pad per player (`assigned`, chosen in `options::player_pad`),
@@ -131,7 +132,7 @@ game can use. A game is checked in its own port; the kit by its own tests and th
   one turn, given by priority (SetThreadPriority), Suspend/ResumeThread at loop heads,
   `POLL` cleared while the slice lasts; Sleep(0) sleeps when others run or below normal
   priority. Glide skips texture rows downloaded again unchanged.
-- `crates/launcher`: the launcher (egui, `launcher::run`): install from a CD image
+- `crates/launcher`: the launcher (egui, `launcher::run`): install from a CD or a CD image
   (`setup::install_image`), the pages of `Game::options` outside the game
   (`Row::saved_choices` / `choose_saved`, `run_only` and binding rows left out), backups of
   the saves (`backups/` next to it), Play; `launcher.cfg`. Its look is the game's

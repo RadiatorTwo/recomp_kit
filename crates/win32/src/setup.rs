@@ -1,8 +1,8 @@
 //! The player's game files: the folder `game_files` next to our program (in a checkout: in the
-//! current folder). The player puts an image of the CD into it or next to the program (.cue
-//! with its .bin files, .iso, .img, .mdf), or copies the CD or an installed game into it; at
-//! every start we find the game's EXE (`Identity::exe`), check it is a version we know, and
-//! keep what the game needs in this layout (Future Cop's as the example):
+//! current folder). The player puts the CD into a drive, or an image of it into the folder or
+//! next to the program (.cue with its .bin files, .iso, .img, .mdf), or copies the CD or an
+//! installed game into it; at every start we find the game's EXE (`Identity::exe`), check it is
+//! a version we know, and keep what the game needs in this layout (Future Cop's as the example):
 //!
 //! ```text
 //! game_files/FCopLAPD/   FCopLAPD.exe, febmp.bin, missions/ (`Identity::required`), and
@@ -11,9 +11,10 @@
 //! game_files/Textures/   replacement textures (optional, `platform::hd`)
 //! ```
 //!
-//! No EXE yet: it comes from a CD image (copied out of it) or, for a game whose CD holds it
-//! only in InstallShield cabinets (`Identity::cab_left_out`), is installed from the cabinets
-//! on the image or on a copied CD. Nothing is ever removed.
+//! No EXE yet: it comes from a CD image or the CD in a drive (copied out of it) or, for a game
+//! whose CD holds it only in InstallShield cabinets (`Identity::cab_left_out`), is installed
+//! from the cabinets on the image or on a copied CD. The music comes from the image's audio
+//! tracks or the drive's (`music`). Nothing is ever removed.
 
 use crate::iso::Iso;
 use sha2::{Digest, Sha256};
@@ -69,7 +70,7 @@ fn home() -> Option<PathBuf> {
 pub fn game_exe(root: &Path) -> Result<PathBuf, String> {
     let (title, exe_name, me) = (id().title, id().exe, program());
     let copy_in = format!(
-        "Put an image of your {title} CD (.cue with its .bin files, .iso, .img or .mdf) into this folder or next to {me}, or copy the CD (or your installed game folder) into this folder:\n\n{}\n\nThen start {me} again.",
+        "Put your {title} CD into a drive, or put an image of it (.cue with its .bin files, .iso, .img or .mdf) into this folder or next to {me}, or copy the CD (or your installed game folder) into this folder:\n\n{}\n\nThen start {me} again.",
         root.display()
     );
     let game = root.join(folder());
@@ -194,7 +195,14 @@ pub fn music(root: &Path, image: Option<&Path>) {
         .or_else(|| crate::music::find_cue(root, 6))
         .or_else(|| home().and_then(|h| crate::music::find_cue(&h, 0)))
     else {
-        eprintln!("setup: no CD image with music (.cue) found; the game runs without music");
+        // the game's CD in a drive
+        if let Some(drive) = found_disc() {
+            music_from_disc(&drive, &dir);
+            return;
+        }
+        eprintln!(
+            "setup: no CD image with music (.cue) and no CD of the game in a drive found; the game runs without music"
+        );
         return;
     };
     eprintln!("setup: taking the music from {}", cue.display());
@@ -209,6 +217,182 @@ pub fn music(root: &Path, image: Option<&Path>) {
     }
 }
 
+/// The CD's music from the drive whose folder is `drive` into `dir`, when it is a drive (a
+/// folder with a copied CD has no music: its audio tracks are not files).
+fn music_from_disc(drive: &Path, dir: &Path) {
+    let Some(mut disc) = crate::cdrom::open(drive) else {
+        eprintln!(
+            "setup: {} is no CD drive: the game runs without music (a copied CD has none; its audio tracks are not files)",
+            drive.display()
+        );
+        return;
+    };
+    eprintln!("setup: taking the music from the CD in {}", drive.display());
+    let progress = |n: u64| {
+        crate::splash::progress(
+            &format!("Taking the music from the CD... {n}%"),
+            n as f32 / 100.0,
+        )
+    };
+    if let Err(e) = crate::music::from_disc(&mut *disc, dir, &progress) {
+        eprintln!("setup: the music: {e}");
+    }
+}
+
+/// The first drive with the game's CD in it (the EXE of a version we know on it).
+pub fn found_disc() -> Option<PathBuf> {
+    crate::cdrom::drives()
+        .into_iter()
+        .find(|d| find_all(d, id().exe, 6).iter().any(|p| check(p).is_ok()))
+}
+
+/// The launcher's install from a folder: a CD drive (`D:\`), or a folder with a copied CD or an
+/// installed game. The game into `root`'s layout, then set up as at a start, the music from the
+/// drive. Returns the EXE's path.
+pub fn install_disc(src: &Path, root: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    from_folder(src, root)?;
+    let exe = game_exe(root)?;
+    let music = root.join(crate::music::FOLDER);
+    if !crate::music::done(&music) {
+        if crate::cdrom::open(src).is_some() {
+            music_from_disc(src, &music);
+        } else {
+            self::music(root, None);
+        }
+    }
+    Ok(exe)
+}
+
+/// Take what the game needs from the folder `src` (a CD drive, a copied CD, an installed game)
+/// into `root`'s layout, as `from_image` does from an image. `src` stays as it is.
+fn from_folder(src: &Path, root: &Path) -> Result<(), String> {
+    let (title, exe_name) = (id().title, id().exe);
+    let found = find_all(src, exe_name, 6);
+    let exe = found.iter().find(|p| check(p).is_ok());
+    let cab = match (exe, id().cab_left_out) {
+        (None, Some(_)) => find(src, "data1.cab", 6),
+        _ => None,
+    };
+    if exe.is_none() && cab.is_none() {
+        if let Some(other) = found.first() {
+            check(other)?;
+        }
+        return Err(format!(
+            "{} holds no {exe_name}: is it the {title} CD?",
+            src.display()
+        ));
+    }
+    eprintln!("setup: taking the game from {}", src.display());
+    let video = root.join(VIDEO);
+    if !video.is_dir()
+        && let Some(v) = id()
+            .video_marker
+            .and_then(|m| find(src, m, 6))
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
+        let mut copy = Copy::new("Copying the videos", tree_size(&v));
+        // under another name until it is whole: an interrupted start copies it again
+        let part = root.join("Video.part");
+        let _ = std::fs::remove_dir_all(&part);
+        copy.tree(&v, &part)?;
+        std::fs::rename(&part, &video).map_err(|e| format!("{}: {e}", video.display()))?;
+    }
+    let game = root.join(folder());
+    std::fs::create_dir_all(&game).map_err(|e| format!("{}: {e}", game.display()))?;
+    let Some(exe) = exe else {
+        let dir = cab.as_deref().and_then(Path::parent).unwrap();
+        let mut read = |name: &str| std::fs::read(in_folder(dir, name)?).ok();
+        return from_cab(&mut read, &dir.display().to_string(), &game, "the CD");
+    };
+    let from = exe.parent().unwrap();
+    let mut parts = Vec::new();
+    for &name in id().required {
+        let p = named(from, name).map(|n| from.join(n)).ok_or_else(|| {
+            format!(
+                "{name} is missing next to {exe_name} in {}.",
+                from.display()
+            )
+        })?;
+        parts.push((p, game.join(name)));
+    }
+    let total = parts.iter().map(|(p, _)| tree_size(p)).sum();
+    let mut copy = Copy::new("Copying the game", total);
+    for (p, to) in &parts {
+        copy.tree(p, to)?;
+    }
+    // the EXE last: an interrupted start does it again
+    copy.file(exe, &game.join(exe_name))
+}
+
+/// The bytes of the file `p`, or of every file in the folder `p` and below.
+fn tree_size(p: &Path) -> u64 {
+    match std::fs::read_dir(p) {
+        Ok(d) => d.flatten().map(|e| tree_size(&e.path())).sum(),
+        Err(_) => std::fs::metadata(p).map_or(0, |m| m.len()),
+    }
+}
+
+/// Copying files with the progress shown (a CD reads slowly). A file is written under another
+/// name until it is whole; one already there is kept (an interrupted install goes on).
+struct Copy {
+    what: &'static str,
+    total: u64,
+    done: u64,
+}
+
+impl Copy {
+    fn new(what: &'static str, total: u64) -> Copy {
+        Copy {
+            what,
+            total: total.max(1),
+            done: 0,
+        }
+    }
+
+    fn tree(&mut self, from: &Path, to: &Path) -> Result<(), String> {
+        if !from.is_dir() {
+            return self.file(from, to);
+        }
+        std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+        let d = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
+        for e in d.flatten() {
+            self.tree(&e.path(), &to.join(e.file_name()))?;
+        }
+        Ok(())
+    }
+
+    fn file(&mut self, from: &Path, to: &Path) -> Result<(), String> {
+        use std::io::{Read, Write};
+        if to.exists() {
+            self.done += tree_size(from);
+            return Ok(());
+        }
+        let fail = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+        let part = to.with_file_name(format!(
+            "{}.part",
+            to.file_name().unwrap().to_string_lossy()
+        ));
+        let mut src = std::fs::File::open(from).map_err(|e| fail(from, e))?;
+        let mut out = std::fs::File::create(&part).map_err(|e| fail(&part, e))?;
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = src.read(&mut buf).map_err(|e| fail(from, e))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n]).map_err(|e| fail(&part, e))?;
+            self.done += n as u64;
+            crate::splash::progress(
+                &format!("{}... {}%", self.what, self.done * 100 / self.total),
+                self.done as f32 / self.total as f32,
+            );
+        }
+        drop(out);
+        std::fs::rename(&part, to).map_err(|e| fail(to, e))
+    }
+}
+
 /// The game is set up in `root` (its EXE in the game folder): that EXE.
 pub fn installed(root: &Path) -> Option<PathBuf> {
     let game = root.join(folder());
@@ -220,11 +404,16 @@ pub fn installed(root: &Path) -> Option<PathBuf> {
         .then_some(exe)
 }
 
-/// Take the game from a CD image (in `root` or next to our program) or from a copied CD's
-/// InstallShield cabinets (in `root`) into `root`'s layout. False when there is neither.
+/// Take the game from a CD image (in `root` or next to our program), from its CD in a drive or
+/// from a copied CD's InstallShield cabinets (in `root`) into `root`'s layout. False when there
+/// is none of them.
 fn install(root: &Path) -> Result<bool, String> {
     if let Some(image) = found_image(root) {
         from_image(&image, root)?;
+        return Ok(true);
+    }
+    if let Some(drive) = found_disc() {
+        from_folder(&drive, root)?;
         return Ok(true);
     }
     if id().cab_left_out.is_none() {
@@ -324,7 +513,10 @@ fn from_image(path: &Path, root: &Path) -> Result<(), String> {
             iso.copied = 0;
             iso.progress = Some(Box::new(move |n| {
                 crate::splash::progress(
-                    &format!("Copying the videos from the CD image... {}%", n * 100 / total),
+                    &format!(
+                        "Copying the videos from the CD image... {}%",
+                        n * 100 / total
+                    ),
                     n as f32 / total as f32,
                 )
             }));
