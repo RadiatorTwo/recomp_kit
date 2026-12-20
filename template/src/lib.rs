@@ -18,6 +18,7 @@ static VERSIONS: [Version; 1] = [Version {
 
 static ID: Identity = Identity {
     title: "GAMETITLE",
+    version: env!("CARGO_PKG_VERSION"),
     exe: "GAME.EXE",
     versions: &VERSIONS,
     // where the original installer put the game (GetModuleFileName answers with it)

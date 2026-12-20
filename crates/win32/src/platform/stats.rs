@@ -11,6 +11,7 @@
 //! as tall as it was). Yellow above 8.3 ms (under 120 fps), red above 16.7 ms (under 60 fps).
 //! Redrawn 60 times a second; not in --shot's pictures.
 use super::dialog::draw::glyph;
+use super::log;
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -86,8 +87,109 @@ static STATS: Mutex<Stats> = Mutex::new(Stats {
     drawn: None,
 });
 
+/// The speed in the log: every `PERF_EVERY` a line ("perf:") with the pictures a second, the
+/// mean frame time, the 1 % low (the 99th percentile frame time as pictures a second), the
+/// longest frame and the frames over 50 ms, and where the game was (`Game::place`). Always on:
+/// a slow computer's log says how slow and where.
+const PERF_EVERY: Duration = Duration::from_secs(10);
+
+struct Perf {
+    start: Option<Instant>,
+    last: Option<Instant>,
+    /// of the pictures since `start` (where the time is known, `shown`): waited for the pace,
+    /// handed to the window
+    paced: Duration,
+    handed: Duration,
+    /// a report was written already
+    reported: bool,
+    /// frame times (ms) since `start`
+    times: Vec<f32>,
+    /// the places seen since `start`
+    places: Vec<&'static str>,
+}
+
+static PERF: Mutex<Perf> = Mutex::new(Perf {
+    start: None,
+    last: None,
+    paced: Duration::ZERO,
+    handed: Duration::ZERO,
+    reported: false,
+    times: Vec::new(),
+    places: Vec::new(),
+});
+
+fn perf(now: Instant) {
+    let p = &mut *PERF.lock().unwrap();
+    let start = *p.start.get_or_insert(now);
+    if let Some(t) = p.last.replace(now) {
+        p.times.push((now - t).as_secs_f32() * 1000.0);
+    }
+    let place = crate::game::game().place();
+    if !place.is_empty() && !p.places.contains(&place) {
+        p.places.push(place);
+    }
+    if now - start < PERF_EVERY || p.times.is_empty() {
+        return;
+    }
+    let secs = super::kernel32::start_time().elapsed().as_secs();
+    let places = if p.places.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", p.places.join(", "))
+    };
+    let n = p.times.len() as f64;
+    let split = if p.paced.is_zero() && p.handed.is_zero() {
+        String::new()
+    } else {
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0 / n;
+        let all = Duration::from_secs_f64(p.times.iter().map(|&t| t as f64).sum::<f64>() / 1000.0);
+        format!(
+            "; a picture waits {:.2} ms for the pace, {:.2} ms handing over, {:.2} ms the game \
+             and drawing",
+            ms(p.paced),
+            ms(p.handed),
+            ms(all.saturating_sub(p.paced + p.handed))
+        )
+    };
+    if !std::mem::replace(&mut p.reported, true) {
+        super::sysinfo::pictures_began();
+    }
+    log!("perf: {secs} s{places}: {}{split}", perf_summary(&mut p.times));
+    p.start = Some(now);
+    p.paced = Duration::ZERO;
+    p.handed = Duration::ZERO;
+    p.times.clear();
+    p.places.clear();
+}
+
+/// The picture about to be shown waited `paced` for its turn and took `handed` to hand to the
+/// window (Glide's buffer swap): the speed report splits the pictures' time by them.
+pub fn shown(paced: Duration, handed: Duration) {
+    let mut p = PERF.lock().unwrap();
+    p.paced += paced;
+    p.handed += handed;
+}
+
+/// Frame times (ms, sorted here) as the "perf:" line tells them.
+fn perf_summary(times: &mut [f32]) -> String {
+    let n = times.len();
+    let total: f32 = times.iter().sum();
+    times.sort_unstable_by(f32::total_cmp);
+    let p99 = times[((n - 1) as f32 * 0.99).round() as usize];
+    let long = times[n - 1];
+    let hitches = times.iter().filter(|&&t| t > 50.0).count();
+    format!(
+        "{:.0} fps, {:.2} ms mean, 1% low {:.0} fps ({p99:.2} ms), longest {long:.1} ms, \
+         {hitches} over 50 ms",
+        n as f32 * 1000.0 / total.max(1.0),
+        total / n as f32,
+        1000.0 / p99.max(0.01),
+    )
+}
+
 /// A new picture is shown now.
 pub fn picture() {
+    perf(Instant::now());
     if !on() {
         return;
     }
@@ -231,5 +333,20 @@ fn text(px: &mut [u32], x: usize, y: usize, s: &str, c: u32) {
             }
         }
         x += w + 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perf_line() {
+        let mut t = vec![10.0; 99];
+        t.push(60.0);
+        assert_eq!(
+            perf_summary(&mut t),
+            "95 fps, 10.50 ms mean, 1% low 100 fps (10.00 ms), longest 60.0 ms, 1 over 50 ms"
+        );
     }
 }

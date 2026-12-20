@@ -33,3 +33,14 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[profile.release]
+# memory accesses (`mem().rd32`) and addresses (`Us::at`) inlined across crates: +5..9 % in
+# POD Gold's races
+lto = "thin"
+
+# what is shipped (the CI's build.yml): whole-program optimisation, ~3 % more than thin
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

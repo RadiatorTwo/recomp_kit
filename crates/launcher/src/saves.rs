@@ -18,10 +18,12 @@ pub fn save_files() -> Vec<&'static str> {
     v
 }
 
-/// The launcher's own settings: the CD image chosen.
+/// The launcher's own settings: the CD image chosen, the game started with `--sample`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub image: String,
+    /// the detailed performance log: where the game's time goes, every 2 s in its log
+    pub perf_log: bool,
 }
 
 impl Settings {
@@ -29,8 +31,10 @@ impl Settings {
     pub fn parse(s: &str) -> Settings {
         let mut r = Settings::default();
         for line in s.lines() {
-            if let Some(("image", v)) = line.split_once('=') {
-                r.image = v.trim_end_matches('\r').to_string();
+            match line.split_once('=') {
+                Some(("image", v)) => r.image = v.trim_end_matches('\r').to_string(),
+                Some(("perf_log", v)) => r.perf_log = v.trim_end_matches('\r') == "1",
+                _ => {}
             }
         }
         r
@@ -38,7 +42,11 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         // a value cannot hold a line break
-        format!("image={}\n", self.image.replace(['\r', '\n'], " "))
+        format!(
+            "image={}\nperf_log={}\n",
+            self.image.replace(['\r', '\n'], " "),
+            self.perf_log as u8
+        )
     }
 
     /// The settings in `dir` (the defaults when there are none).
@@ -212,6 +220,7 @@ mod tests {
         assert_eq!(Settings::load(&dir), Settings::default());
         let s = Settings {
             image: r"C:\Games\The Game.iso".into(),
+            perf_log: true,
         };
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), s);
@@ -219,6 +228,7 @@ mod tests {
         // a line break cannot add a line
         let s = Settings {
             image: "a\nimage=b".into(),
+            perf_log: false,
         };
         assert_eq!(Settings::parse(&s.to_text()).image, "a image=b");
         std::fs::remove_dir_all(dir).unwrap();

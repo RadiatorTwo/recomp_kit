@@ -235,6 +235,7 @@ impl App {
         let image = PathBuf::from(self.settings.image.trim());
         let program = self.program();
         let exe = self.exe.clone();
+        let perf_log = self.settings.perf_log;
         std::thread::spawn(move || {
             let send = |m: Msg| {
                 let _ = tx.send(m);
@@ -266,9 +267,20 @@ impl App {
                             program.display()
                         ));
                     }
-                    Command::new(&program)
-                        .arg(&exe)
-                        .spawn()
+                    let mut cmd = Command::new(&program);
+                    cmd.arg(&exe);
+                    if perf_log {
+                        cmd.arg("--sample");
+                    }
+                    // on Windows the game writes its log itself (no console); elsewhere its
+                    // output goes into the log beside it, for players' reports
+                    #[cfg(not(windows))]
+                    if let Ok(log) = std::fs::File::create(home().join(win32::game::id().log_file))
+                        && let Ok(err) = log.try_clone()
+                    {
+                        cmd.stdout(log).stderr(err);
+                    }
+                    cmd.spawn()
                         .map_err(|e| format!("Cannot start {}: {e}", program.display()))?;
                     send(Msg::Launched);
                 } else {
@@ -354,12 +366,26 @@ impl App {
             }
         }
         ui.add_space(6.0);
+        look.section(ui, "Problems");
+        let perf_log = ui
+            .checkbox(&mut self.settings.perf_log, "Detailed performance log")
+            .changed();
+        let log = win32::game::id().log_file;
+        look.note(ui, &format!("The game writes {log} beside the launcher: the computer, the settings and the frame rate every 10 s; detailed, also where the time goes (a little slower). Send it with a report."));
+        let open_log = look.button(ui, "Open log folder").clicked();
+        ui.add_space(6.0);
         look.section(ui, "Game folder");
         if look.button(ui, "Open folder").clicked() {
             let dir = self.game_dir().unwrap_or_else(win32::setup::root);
             if let Err(e) = open_folder(&dir) {
                 self.say(format!("Cannot open {}: {e}", dir.display()), true);
             }
+        }
+        if perf_log {
+            self.save_settings();
+        }
+        if open_log && let Err(e) = open_folder(&home()) {
+            self.say(format!("Cannot open {}: {e}", home().display()), true);
         }
         if install {
             self.install(false);

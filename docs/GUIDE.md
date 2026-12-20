@@ -268,6 +268,17 @@ In this order:
    folder) or `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` and llvm-symbolizer. Measure
    every change as A/B. Runs of the same build vary by about 5 % (LESSONS, Threads:
    hyperthreads).
+   The log always has what a player's report needs (`sysinfo.rs`): at the start "system:"
+   lines (the port's version from `Identity::version`, the system, processor, memory, the
+   settings saved, OpenGL's driver), then the displays' refresh rates and the programs hooked
+   into ours (overlays: RivaTuner, Discord, OBS, ReShade), and every 10 s a "perf:" line
+   (`stats.rs`: fps, 1 % low, the longest frame, frames over 50 ms, where the game was:
+   `Game::place`; for Glide pictures also the time waited for the pace, handing over, and the
+   game and drawing). The launcher's "Detailed performance log" starts the game with `--sample`.
+   Drops now and then: `--picture-log=<file>`, a line per picture (its time, the pace's wait,
+   Glide's draws and vertices; the game adds a kind and counters of its own,
+   `picture_log::kind`, `columns`, `count`), as motorhead_rust found its drops follow the
+   geometry the game draws.
 2. **What the kit already brings** (nothing to do, but know that it is there): guest memory at
    a fixed address (`rt::FIXED_BASE`, the base is a constant in the code: +11 %), x87 in
    registers and 24-bit rounding inline (`lift/x87.rs`), a dense table for indirect calls, the
@@ -313,11 +324,17 @@ In this order:
    counts: no locks, no `Arc` clones, no hash maps with SipHash, no `Vec` per primitive, no
    environment variable per call (read it once), no system calls (`glGetUniformLocation`, and
    `Instant::now` in hot loops: use `tsc`). Use thread-local copies, tables indexed by address,
-   open addressing. Give the game's release profile LTO (`[profile.release] lto = "thin"`;
-   for releases `CARGO_PROFILE_RELEASE_LTO=fat` and one codegen unit in CI): without it every
+   open addressing. The template's release profile has LTO (`lto = "thin"`; what is shipped
+   is built with `--profile dist`: fat LTO, one codegen unit, the CI's `build.yml`): without it every
    `mem().rd32()` and `Us::at()` from the game's crate into the kit's crates is a real call
    (POD Gold: half the game thread was host code; thin +7 %, fat +9 %). Measure host code with
    `--sample-raw` against a link map before guessing.
+   Glide's `grLfbLock` for reading is done on the GPU: brought down to the screen's size,
+   turned the right way up and converted to 565 there, read straight into guest memory (pixel
+   by pixel on the CPU it was a third of Motorhead's race). The depth buffer is read now;
+   `GlideExt::late_depth` lets a game take it a picture late without waiting for the GPU (only
+   where that is not seen: Motorhead's lights' halos), and `glide::depth_at(points)` reads
+   only the points a game tests.
 4. **Hot game functions in Rust (rule 2, section 0).** If the profile shows a game function
    with a large share (Nuclear Strike: two projections about 11 %, three polygon renderers
    about 15 %), write it as a hook in Rust, **identical**: the same operations in the same

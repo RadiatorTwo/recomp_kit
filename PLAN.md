@@ -202,6 +202,25 @@
   - ultimate_race_rust: registry.txt written into registry.txt.new and renamed; RegDeleteKeyA
     saves.
 
+- From the ports (2026-12-20), speed and its measuring:
+  - Template: `lto = "thin"` in the release profile (rust_pod_gold, ultimate_race_rust: +5..9 %
+    in POD's races); what is shipped is built with `--profile dist` (fat LTO, one codegen unit)
+    instead of the ports' CI environment variables.
+  - The log for players' reports (expendable_rust `sysinfo.rs` and its "perf:" lines, with
+    motorhead_rust's hooked libraries, refresh rates and the picture's time split by pace,
+    handing over and the game): `Identity::version`, `Game::place`; the launcher's "Detailed
+    performance log" (`--sample`; on Linux the game's output into the log beside it).
+  - `--picture-log` (motorhead_rust `picture_log.rs`; here it logs without the game's counters
+    too).
+  - Glide's read-back on the GPU straight into guest memory, the depth buffer converted a row
+    at a time, a picture late only by `GlideExt::late_depth`, `glide::depth_at` (motorhead_rust
+    250515c).
+  - Checked: tests (the perf line, the settings line, this computer's system lines); Future Cop
+    (a scratch project outside the kit on these crates): every "system:" and "perf:" line, a
+    picture log of 1100 pictures, its first mission. Not checked in a game: the read-back
+    (Future Cop reads no frame buffer; Motorhead without its port's hooks cannot reach a race).
+    Check it when a game that locks the frame buffer for reading takes the kit's crates.
+
 ## Open code fixes (known from future_rust_cop, not yet in the kit)
 
 - `glide.rs`: check how batches are uploaded (glBufferSubData, no map per batch; the kit
