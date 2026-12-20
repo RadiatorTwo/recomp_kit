@@ -10,7 +10,11 @@
 use super::{Import, arg, cstr, game_dir, log, mem, put_cstr};
 use recomp::rt::Cpu;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Mutex;
+
+/// The registry's file in the game folder.
+const FILE: &str = "registry.txt";
 
 const OK: u32 = 0;
 const NOT_FOUND: u32 = 2;
@@ -77,7 +81,7 @@ impl Registry {
         for (name, v) in crate::game::id().registry_seed {
             k.insert(name.to_string(), (REG_SZ, format!("{v}\0").into_bytes()));
         }
-        if let Ok(text) = std::fs::read_to_string(game_dir().join("registry.txt")) {
+        if let Ok(text) = std::fs::read_to_string(game_dir().join(FILE)) {
             self.read(&text);
         }
     }
@@ -155,9 +159,17 @@ impl Registry {
     }
 
     fn save(&self) {
-        if let Err(e) = std::fs::write(game_dir().join("registry.txt"), self.text()) {
-            log!("warn: cannot save registry.txt: {e}");
+        if let Err(e) = self.save_in(&game_dir()) {
+            log!("warn: cannot save {FILE}: {e}");
         }
+    }
+
+    /// Written as a whole into a file of its own first, then put in place: a process killed
+    /// while writing leaves the last file whole.
+    fn save_in(&self, dir: &Path) -> std::io::Result<()> {
+        let tmp = dir.join(format!("{FILE}.new"));
+        std::fs::write(&tmp, self.text())?;
+        std::fs::rename(&tmp, dir.join(FILE))
     }
 
     fn find(&self, path: &str) -> Option<&String> {
@@ -351,6 +363,8 @@ fn reg_delete_key(c: &mut Cpu) -> u32 {
     for k in gone {
         r.keys.remove(&k);
     }
+    r.save();
+    r.changed = false;
     OK
 }
 
@@ -476,6 +490,23 @@ mod tests {
         let mut b = empty();
         b.read(&a.text());
         assert_eq!(a.keys, b.keys);
+    }
+
+    /// The file is replaced as a whole, nothing of the writing is left beside it.
+    #[test]
+    fn file_replaced_whole() {
+        let dir = std::env::temp_dir().join(format!("advapi32_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut a = empty();
+        for v in [1, 2] {
+            a.key_mut("K").insert("Volume".into(), (REG_DWORD, vec![v, 0, 0, 0]));
+            a.save_in(&dir).unwrap();
+            let mut b = empty();
+            b.read(&std::fs::read_to_string(dir.join(FILE)).unwrap());
+            assert_eq!(a.keys, b.keys);
+            assert!(!dir.join(format!("{FILE}.new")).exists());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

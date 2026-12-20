@@ -188,6 +188,19 @@
   and colour fills convert between 16, 24 and 32 bits. Glide: grDrawPolygon,
   grDrawPlanarPolygon, grAADrawPolygon, guFogGenerateExp, grHints / grTexDetailControl /
   grTexLodBiasValue (ignored), snapped screen coordinates (`unsnap`). LESSONS Windows.
+- From the ports (2026-12-20). Checked: tests; Future Cop's first mission with the settings
+  menu (pages, values saved); the pacer alone, 144 on 240 and 480 Hz (was 120). Not yet: a
+  real gamepad, the menu's flicker by eye, a game that reaches 144.
+  - rustemonium: Max FPS kept exactly (`frame_limit::period_on`, `tween::Turns`). rust_ignition
+    solved the late pictures another way in its `tween.rs` (not taken).
+  - rust_pod_gold: the settings menu without flicker (two overlay textures, drawn only when
+    something changed).
+  - rust_pod_gold, motorhead_rust: gilrs' own dead zone off, `Pad::stick` raw, one dead zone as
+    a setting (`PadDeadZone`, `options::pad_dead_zone`). A port taking this over: its own
+    `joystick_axes` and bindings need `out_of_dead_zone`; pad recordings made before have the
+    old dead zone in them already.
+  - ultimate_race_rust: registry.txt written into registry.txt.new and renamed; RegDeleteKeyA
+    saves.
 
 ## Open code fixes (known from future_rust_cop, not yet in the kit)
 
