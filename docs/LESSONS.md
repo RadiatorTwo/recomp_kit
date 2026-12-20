@@ -643,6 +643,12 @@ White. Most apply to any game of that time. Add new ones here.
   DwmGetCompositionTimingInfo; its qpcVBlank may be the next refresh, in the future); pick a
   whole fraction of the refresh the game reaches with room (Recoil: at most 240, ~400 max).
   Rounding: 480.001 Hz / 240 is two refreshes, not three.
+- A limit that is no whole fraction of the refresh rate keeps its own average, each picture at
+  the refresh next to its turn (`frame_limit::period_on`). Rounded up to whole refreshes, 144 on
+  480 Hz was 120, and 115 with each turn counted from the last picture shown: every missed turn
+  was a refresh lost. `tween::Turns` counts from the turn wanted. The compositor's refresh
+  times were up to half a refresh off while the game's pictures went straight to the display
+  (Pandemonium): they are smoothed, not taken as they are.
 - The compositor's timing (DwmGetCompositionTimingInfo, NULL window) is the main display's.
   A window on another display got the main display's rate: POD's race, locked to it, ran 2x
   on a 120 Hz display beside a 60 Hz main one, 4x on 240 Hz. `window::vblank` gives it only

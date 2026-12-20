@@ -11,7 +11,7 @@ use super::advapi32;
 use super::setting::Setting;
 use super::tween::Pacer;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static VSYNC: Setting = Setting::new("VSync", "VSYNC", true);
 
@@ -78,31 +78,85 @@ pub fn min_period() -> Duration {
     }
 }
 
-/// At a buffer swap: vsync set as chosen, and the wait for this picture's turn, at least
-/// `shortest` after the last (a game whose time step has a smallest unit: POD's whole
-/// milliseconds). With vsync the turns keep to the display's refreshes, a picture every n
-/// refreshes (unlimited: every refresh); without, they come at the limit.
-pub fn pace(pacer: &Pacer, shortest: Duration) {
-    let min = min_period().max(shortest);
+/// The time between two pictures on a display with a refresh `every`: the limit's (`limit`, zero
+/// unlimited) and no less than `shortest`.
+///
+/// `shortest` in whole refreshes: a picture every refresh now, every second one then is uneven.
+/// The limit too while that keeps near it (75 on 144 Hz: 72); else its own time, each picture at
+/// the refresh next to its turn. (Always whole, 144 on 480 Hz was 120, on 165 Hz 82. A picture
+/// shows the game at the time it is shown, so refreshes of 3, 3 and 4 move evenly.)
+fn period_on(limit: Duration, shortest: Duration, every: Duration) -> Duration {
+    let whole = |d: Duration| every * (d.div_duration_f64(every) - 0.02).ceil().max(1.0) as u32;
+    let limited = whole(limit);
+    let limited = if limited.div_duration_f64(limit.max(every)) > 1.05 {
+        limit.max(every)
+    } else {
+        limited
+    };
+    limited.max(whole(shortest))
+}
+
+/// The time between two pictures as `pace` keeps it (zero: unlimited), and the display's
+/// refreshes it keeps to, if known: the window's display's, the compositor's (only for the main
+/// display) or as the swaps show them.
+pub fn period(shortest: Duration) -> (Duration, Option<(Instant, Duration)>) {
+    let limit = min_period();
     if !vsync() {
-        super::gl::set_vsync(false);
-        return pacer.pace(min);
+        return (limit.max(shortest), None);
     }
-    super::gl::set_vsync(true);
-    // the window's display's refreshes: the compositor's (only for the main display) or as
-    // the swaps show them; else its rate alone
     let refresh =
         super::window::vblank().or_else(|| display_pace().then(super::gl::swap_grid).flatten());
+    // else the display's rate alone
     let every = refresh
         .map(|(_, every)| every)
         .or_else(|| super::window::refresh_hz().map(|hz| Duration::from_secs_f64(1.0 / hz)));
     let period = match every {
-        // the fewest refreshes not shorter than the limit's period (a little shorter is fine:
-        // 60 fps on a 60.01 Hz display)
-        Some(every) if !every.is_zero() => {
-            every * (min.div_duration_f64(every) - 0.02).ceil().max(1.0) as u32
-        }
-        _ => min,
+        Some(every) if !every.is_zero() => period_on(limit, shortest, every),
+        _ => limit.max(shortest),
     };
+    (period, refresh)
+}
+
+/// At a buffer swap: vsync set as chosen, and the wait for this picture's turn, at least
+/// `shortest` after the last (a game whose time step has a smallest unit: POD's whole
+/// milliseconds).
+pub fn pace(pacer: &Pacer, shortest: Duration) {
+    super::gl::set_vsync(vsync());
+    let (period, refresh) = period(shortest);
     pacer.pace_on(period, refresh);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limit_on_a_display() {
+        let fps = |limit: f64, shortest_ms: f64, hz: f64| {
+            let d = |fps: f64| {
+                if fps == 0.0 {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs_f64(1.0 / fps)
+                }
+            };
+            let shortest = Duration::from_secs_f64(shortest_ms / 1000.0);
+            (1.0 / period_on(d(limit), shortest, d(hz)).as_secs_f64()).round()
+        };
+        // not a whole number of refreshes: the limit all the same
+        assert_eq!(fps(144.0, 0.0, 480.0), 144.0);
+        assert_eq!(fps(144.0, 0.0, 165.0), 144.0);
+        assert_eq!(fps(120.0, 0.0, 144.0), 120.0);
+        // whole, or nearly
+        assert_eq!(fps(240.0, 0.0, 480.0), 240.0);
+        assert_eq!(fps(60.0, 0.0, 59.94), 60.0);
+        assert_eq!(fps(75.0, 0.0, 144.0), 72.0);
+        // unlimited, or above the display: every refresh (`DISPLAY`: its rate)
+        assert_eq!(fps(165.0, 0.0, 165.0), 165.0);
+        assert_eq!(fps(0.0, 0.0, 480.0), 480.0);
+        assert_eq!(fps(144.0, 0.0, 60.0), 60.0);
+        // pictures that take longer than a refresh: every second one
+        assert_eq!(fps(0.0, 2.4, 480.0), 240.0);
+        assert_eq!(fps(360.0, 2.4, 480.0), 240.0);
+    }
 }
