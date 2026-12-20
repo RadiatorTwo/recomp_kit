@@ -279,6 +279,10 @@ pub trait Game: Sync {
         "F10"
     }
 
+    /// A Direct3D picture is finished and about to be shown (Flip): a port that paces its
+    /// pictures waits here, as a Glide game in `GlideExt::before_shown`.
+    fn before_flip(&self) {}
+
     /// Debug commands by name in `--input` ("30000:win") and on Shift+F<n>.
     fn cheats(&self) -> &'static [Cheat] {
         &[]

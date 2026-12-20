@@ -273,6 +273,16 @@ pub fn set_msaa(n: u32) {
     MSAA.store(n, Ordering::Relaxed);
 }
 
+/// The filtering in use (`filtering` read at start, `set_filtering` since): Direct3D's as well.
+pub fn filtering_now() -> u32 {
+    FILTER.load(Ordering::Relaxed)
+}
+
+/// The samples per pixel in use (`msaa` read at start, `set_msaa` since): Direct3D's as well.
+pub fn msaa_now() -> u32 {
+    MSAA.load(Ordering::Relaxed)
+}
+
 /// At start, after the EXE is loaded.
 pub fn init() {
     FILTER.store(filtering(), Ordering::Relaxed);

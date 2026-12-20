@@ -110,7 +110,9 @@ game can use. A game is checked in its own port; the kit by its own tests and th
   `DialogExt`, `GlideExt`; `game()` / `id()` give the running game), `run.rs` (the program's
   start: setup, compile with cache, run), `setup.rs` (game files, CDs and CD images), `cdrom.rs` (a CD in a drive: TOC, raw
   audio), `splash.rs`,
-  `iso.rs`, `mpeg/`, `platform/` (kernel32, user32, gdi32, advapi32, ddraw, dsound, dinput
+  `iso.rs`, `mpeg/`, `platform/` (kernel32, user32, gdi32, advapi32, ddraw (with DirectDraw 4), d3d
+  (Direct3D 6 by GL: TL vertices, two stages and environment bump mapping, widescreen by
+  `d3d::wide_view`), dsound, miles (Miles Sound System on the mixer's voices), dinput
   (gamepads, and the system keyboard and mouse with GetDeviceData; on Windows DualSense pads
   over HID, `dualsense.rs`; a pad per player (`assigned`, chosen in `options::player_pad`),
   one pad at a time works the menus (`menu_pad`, with stick hysteresis), vibration

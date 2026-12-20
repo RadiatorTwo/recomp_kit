@@ -276,12 +276,27 @@ Found by comparing each port's `crates/` with the kit's history. Done: the four 
   .cue/.bin, the data track as an ISO mounted as a drive (files the same, TOC read, main menu),
   `music::tests::disc_as_image`. Not checked: a real CD drive (none here), Linux, the
   launcher's buttons clicked.
+- [x] From expendable_rust 432afd9 (2026-12-20): Miles Sound System (`miles.rs`: 2D and 3D
+  samples, IMA and MS ADPCM files, double buffering for RAD's movie players, timers; Miles
+  5.0h's integer distances; `MSS32.DLL` a system DLL for GetProcAddress) on voices of the mixer
+  (`dsound::sample_*`: signed 8 bits, linear gain, loop counts, buffers played one after the
+  other; left out of a savestate's fingerprint); DirectDraw 4 (`IDirectDraw4`,
+  DDSURFACEDESC2, pixel formats with masks, mipmaps, stamps, GetUniquenessValue,
+  EnumAttachedSurfaces; the kit's 8/24/32-bit surfaces and conversions kept); Direct3D 6
+  (`d3d.rs`: IDirect3D3, Device3, Viewport3, Material3, Texture2, vertex buffers; TL vertices
+  drawn by GL with two stages, environment bump mapping, fog, MSAA and filtering of the
+  settings, widescreen while the game says it draws a view, blits onto a Direct3D picture
+  drawn by GL; `Game::before_flip`, `options::widescreen`). Not taken (Expendable's own): its
+  models on the GPU (`mesh.rs`, `VS_MODEL`, markers) and its environment bump mapping of
+  marked faces (`EnvBump`, the setting and its strength). Checked: tests (Miles' samples into
+  the mixer, IMA ADPCM, DirectDraw 4 surfaces and Load, Direct3D state through guest memory);
+  workspace and launcher build. Not checked in a game: the kit has none, and expendable_rust
+  keeps its own copy.
 - [ ] Into the kit, later: slider rows and mouse speed (expendable_rust), tabs in several lines
   and stick directions as bindings (rust_pod_gold), relative mouse motion in recordings
   (rustcoil), checkpoints in recordings (rust_ignition), `glide::set_columns` (ultimate_race_rust),
   binding and learning rows in the launcher (motorhead_rust's `page_tab`, `dinput::poll_outside`).
-  Large, when a game needs them: Direct3D 6 / DirectDraw 4 and Miles (expendable_rust),
-  `sgl_list.rs` (rust_pod_gold), shadows (motorhead_rust).
+  Large, when a game needs them: `sgl_list.rs` (rust_pod_gold), shadows (motorhead_rust).
 - [ ] Kit fixes missing in ports (seen in the code, whether a game is affected is not tested):
   - 5523515 (x87 cache at a fall into the next function): done 2026-12-20 (motorhead_rust
     2041a53 on world-scene, rust_pod_gold 1d3a249, rustcoil f564a75; tests, each game compiled

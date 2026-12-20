@@ -151,8 +151,8 @@ The game calls Windows functions (imports). At start the program lists the ones 
 - Generally useful imports go into `crates/win32/src/platform/<dll>.rs` (table `IMPORTS`:
   name, number of stdcall arguments or -1 for cdecl, Rust function). Before writing one, look
   in the sibling ports (see the framework's PLAN.md: black_white has about 90 more kernel32
-  functions, rust_metal Direct3D 9, rustschweine Direct3D 7 and CD audio, nuclear_rust_strike
-  the Miles Sound System).
+  functions, rust_metal Direct3D 9, rustschweine Direct3D 7 and CD audio). The Miles Sound
+  System (`miles.rs`, `MSS32.DLL`: samples 2D and 3D, the movie players' streams) is here.
 - DLLs that only concern this game: `Game::import` in the game project.
 - Debugging: `--trace-api` (every import call with its caller),
   `--trace-msg` (window messages), `--watch` (where the game hangs, every
@@ -178,9 +178,15 @@ name the function).
   `sgl_*`/`sgltri_*`; `pvr.rs` draws them on OpenGL by the board's own rules: hidden
   surfaces per pixel, translucent passes, its shading, fog and texels) is there for games that
   load SGL.DLL
-  (ultimate_race_rust); both DLLs are offered, the game chooses. Direct3D 7 and 9 are in the sibling ports
-  (rustschweine `d3d.rs`, rust_metal `d3d9/`). Bring them into the framework when a game
-  needs them.
+  (ultimate_race_rust); both DLLs are offered, the game chooses. Direct3D 6 (`d3d.rs`, from
+  IDirectDraw4: transformed and lit vertices drawn by OpenGL, the fixed-function stages with
+  environment bump mapping, the settings' MSAA and texture filtering) is here; `--d3d-log 1`
+  logs its calls. Widescreen: a hook calls `d3d::wide_view()` while the game draws its 3D
+  view, the visibility code reads `d3d::wide()`, the settings page takes
+  `options::widescreen()`. A port that paces its pictures waits in `Game::before_flip`.
+  Untransformed vertices and lights are not drawn yet. Direct3D 7 and 9 are in the sibling
+  ports (rustschweine `d3d.rs`, rust_metal `d3d9/`). Bring them into the framework when a
+  game needs them.
 - Screenshots: `--shot=shot.png` (every 0.5 s. `{t}` in the name is replaced by the
   milliseconds, `{n}` by a number, so every picture is kept), `--window=1280x960`.
   `--shot-every=ms` sets the interval (0: every picture shown), `--shot-from=ms` the start:

@@ -71,9 +71,41 @@ struct Voice {
     pan: i32,
     primary: bool,
     refs: u32,
+    /// 8-bit samples are signed (Miles' DIG_PCM_SIGN)
+    signed8: bool,
+    /// left and right gain instead of volume and pan (Miles' samples)
+    linear: Option<[f32; 2]>,
+    /// further times to play from the start after the end (Miles' loop count)
+    loops: u32,
+    /// buffers (data, bytes) played after this one without a gap (Miles' double buffering)
+    next: VecDeque<(u32, u32)>,
+    /// buffers played to their end since the last `sample_take_done`
+    done: u32,
 }
 
 impl Voice {
+    /// A stopped voice over `bytes` bytes of guest data at `data`.
+    fn new(data: u32, bytes: u32, fmt: Format) -> Voice {
+        Voice {
+            data,
+            bytes,
+            fmt,
+            freq: 0,
+            pos: 0.0,
+            playing: false,
+            looping: false,
+            volume: 0,
+            pan: 0,
+            primary: false,
+            refs: 1,
+            signed8: false,
+            linear: None,
+            loops: 0,
+            next: VecDeque::new(),
+            done: 0,
+        }
+    }
+
     fn frames(&self) -> u32 {
         self.bytes / self.fmt.block().max(1)
     }
@@ -110,17 +142,17 @@ impl Voice {
         let ch = ch.min(self.fmt.channels - 1);
         let a = self.data + i * self.fmt.block() + ch * self.fmt.bits / 8;
         let m = mem();
-        if self.fmt.bits == 8 {
-            (m.rd8(a) as f32 - 128.0) / 128.0
-        } else {
-            m.rd16(a) as i16 as f32 / 32768.0
+        match (self.fmt.bits, self.signed8) {
+            (8, false) => (m.rd8(a) as f32 - 128.0) / 128.0,
+            (8, true) => m.rd8(a) as i8 as f32 / 128.0,
+            _ => m.rd16(a) as i16 as f32 / 32768.0,
         }
     }
 
     /// Mix into interleaved stereo frames at `out_rate` times `wave` (the mixer's wave volume),
     /// advancing the position.
     fn mix(&mut self, out: &mut [[f32; 2]], out_rate: u32, wave: f32) {
-        let frames = self.frames();
+        let mut frames = self.frames();
         // the primary buffer is heard only when the game writes it (DSSCL_WRITEPRIMARY)
         if !self.playing || self.data == 0 || frames == 0 {
             return;
@@ -134,13 +166,16 @@ impl Voice {
         } else if self.pan < 0 {
             gr *= 10f32.powf(self.pan.max(-10000) as f32 / 2000.0);
         }
+        if let Some([l, r]) = self.linear {
+            (gl, gr) = (l * wave, r * wave);
+        }
         let step = self.rate() as f64 / out_rate as f64;
         for o in out.iter_mut() {
             let i = self.pos as u32;
             let frac = (self.pos - i as f64) as f32;
             let next = if i + 1 < frames {
                 i + 1
-            } else if self.looping {
+            } else if self.looping || self.loops > 0 {
                 0
             } else {
                 i
@@ -158,9 +193,22 @@ impl Voice {
             if self.pos >= frames as f64 {
                 if self.looping {
                     self.pos -= frames as f64;
+                } else if self.loops > 0 {
+                    self.loops -= 1;
+                    self.pos -= frames as f64;
+                } else if let Some((data, bytes)) = self.next.pop_front() {
+                    self.pos -= frames as f64;
+                    (self.data, self.bytes) = (data, bytes);
+                    self.done += 1;
+                    frames = self.frames();
+                    if frames == 0 {
+                        self.playing = false;
+                        break;
+                    }
                 } else {
                     self.playing = false;
                     self.pos = 0.0;
+                    self.done += 1;
                     break;
                 }
             }
@@ -461,14 +509,22 @@ pub fn stream_stop() {
     }
 }
 
-/// For a savestate's fingerprint (`savestate.rs`): the buffers' guest addresses.
+/// For a savestate's fingerprint (`savestate.rs`): the buffers' guest addresses. Not Miles'
+/// samples (`linear`): they are voices only while they play, which depends on the timing (a
+/// menu's sounds still playing when a level starts, or not).
 pub fn buffers() -> Vec<u32> {
-    mixer().voices.keys().copied().collect()
+    let mx = mixer();
+    mx.voices
+        .iter()
+        .filter(|(_, v)| v.linear.is_none())
+        .map(|(&k, _)| k)
+        .collect()
 }
 
 fn mixer() -> MutexGuard<'static, Mixer> {
     let mut m = MIX.lock().unwrap_or_else(|e| e.into_inner());
-    if !m.started {
+    // tests mix by hand (`mix_now`): no device or timer moves the voices on behind them
+    if !m.started && !cfg!(test) {
         m.started = true;
         // the output thread takes the lock itself: start it without holding it
         drop(m);
@@ -568,6 +624,16 @@ impl Record {
             let _ = self.header();
         }
     }
+}
+
+/// For tests: mix `n` frames at `rate` now, as the output would.
+#[cfg(test)]
+pub(crate) fn mix_now(n: usize, rate: u32) -> Vec<[f32; 2]> {
+    let mut m = mixer();
+    m.out_rate = rate;
+    let mut out = vec![[0.0; 2]; n];
+    m.mix(&mut out);
+    out
 }
 
 /// Open the audio device and mix into it; without one, advance the positions in real time.
@@ -727,17 +793,8 @@ fn ds_create_sound_buffer(c: &mut Cpu) -> u32 {
     mx.voices.insert(
         obj,
         Voice {
-            data,
-            bytes,
-            fmt,
-            freq: 0,
-            pos: 0.0,
-            playing: false,
-            looping: false,
-            volume: 0,
-            pan: 0,
             primary,
-            refs: 1,
+            ..Voice::new(data, bytes, fmt)
         },
     );
     m.wr32(out, obj);
@@ -1098,17 +1155,8 @@ fn parse_wave(p: u32, n: u32) -> Option<Voice> {
     }
     let (fmt, (data, bytes)) = (fmt?, data?);
     Some(Voice {
-        data,
-        bytes,
-        fmt,
-        freq: 0,
-        pos: 0.0,
         playing: true,
-        looping: false,
-        volume: 0,
-        pan: 0,
-        primary: false,
-        refs: 1,
+        ..Voice::new(data, bytes, fmt)
     })
 }
 
@@ -1169,6 +1217,89 @@ pub const IMPORTS: &[Import] = &[
     ("DirectSoundEnumerateA", 2, direct_sound_enumerate),
     ("PlaySoundA", 3, play_sound),
 ];
+
+// ---- voices for Miles (`miles.rs`) ----------------------------------------------------------------
+
+/// A sample Miles plays: guest data, its format and how.
+pub struct Sample {
+    pub data: u32,
+    pub bytes: u32,
+    pub rate: u32,
+    pub channels: u32,
+    pub bits: u32,
+    pub signed8: bool,
+    /// left and right gain
+    pub gain: [f32; 2],
+    /// times to play it after the first (u32::MAX: for ever)
+    pub loops: u32,
+}
+
+/// Start (or restart) the voice `key` (a guest address nothing else uses as a key).
+pub fn sample_start(key: u32, s: &Sample) {
+    let fmt = Format {
+        rate: s.rate.max(1),
+        channels: s.channels.clamp(1, 2),
+        bits: s.bits,
+    };
+    let looping = s.loops == u32::MAX;
+    mixer().voices.insert(
+        key,
+        Voice {
+            playing: true,
+            looping,
+            signed8: s.signed8,
+            linear: Some(s.gain),
+            loops: if looping { 0 } else { s.loops },
+            ..Voice::new(s.data, s.bytes, fmt)
+        },
+    );
+}
+
+/// Queue a buffer to play after the voice's current one (and those queued before).
+pub fn sample_queue(key: u32, data: u32, bytes: u32) {
+    if let Some(v) = mixer().voices.get_mut(&key) {
+        v.next.push_back((data, bytes));
+    }
+}
+
+/// Buffers the voice played to their end since the last call.
+pub fn sample_take_done(key: u32) -> u32 {
+    mixer()
+        .voices
+        .get_mut(&key)
+        .map_or(0, |v| std::mem::take(&mut v.done))
+}
+
+/// Change a playing voice's gain and rate.
+pub fn sample_update(key: u32, gain: [f32; 2], rate: u32) {
+    if let Some(v) = mixer().voices.get_mut(&key) {
+        v.linear = Some(gain);
+        v.freq = rate;
+    }
+}
+
+/// Stop the voice (it keeps its position) or go on with it.
+pub fn sample_pause(key: u32, paused: bool) {
+    if let Some(v) = mixer().voices.get_mut(&key) {
+        v.playing = !paused;
+    }
+}
+
+/// Is the voice playing?
+pub fn sample_playing(key: u32) -> bool {
+    mixer().voices.get(&key).is_some_and(|v| v.playing)
+}
+
+/// Remove the voice (its data stays the caller's).
+pub fn sample_end(key: u32) {
+    mixer().voices.remove(&key);
+}
+
+/// A new IDirectSound object (Miles' driver hands one to the game and its movie players).
+pub fn new_direct_sound() -> u32 {
+    drop(mixer());
+    com_new(DSOUND, 0)
+}
 
 #[cfg(test)]
 mod tests {

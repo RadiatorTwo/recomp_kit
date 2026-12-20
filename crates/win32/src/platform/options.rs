@@ -265,6 +265,18 @@ pub fn textures() -> Row {
     )
 }
 
+/// Widescreen for a Direct3D game (`d3d::WIDESCREEN`, the game calls `d3d::wide_view` while
+/// it draws a 3D view): more to the left and right, nothing stretched, menus and the HUD in
+/// the 4:3 middle.
+pub fn widescreen() -> Row {
+    Row::on_off(
+        "Widescreen",
+        "In a wide window, see more to the left and right",
+        || super::d3d::WIDESCREEN.get(),
+        |on| super::d3d::WIDESCREEN.set(on),
+    )
+}
+
 /// Vsync (`frame_limit`; the port paces with `frame_limit::pace`).
 pub fn vsync() -> Row {
     Row::on_off(

@@ -132,7 +132,7 @@ pub fn attach(c: &mut Cpu, m: &'static Module) -> bool {
 
 /// The system DLLs we implement, as GetModuleHandleA and LoadLibraryA give them (a module
 /// handle each, no memory behind it).
-const SYSTEM_DLLS: [&str; 14] = [
+const SYSTEM_DLLS: [&str; 15] = [
     "KERNEL32.DLL",
     "USER32.DLL",
     "GDI32.DLL",
@@ -147,6 +147,8 @@ const SYSTEM_DLLS: [&str; 14] = [
     "COMDLG32.DLL",
     "WSOCK32.DLL",
     "WS2_32.DLL",
+    // Miles: RAD's movie players look for it by name
+    "MSS32.DLL",
 ];
 const SYSTEM_MODULE: u32 = 0x7e00_0000;
 

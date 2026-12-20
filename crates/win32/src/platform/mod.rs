@@ -13,6 +13,7 @@ pub mod bloom;
 pub mod cdaudio;
 pub mod cheats;
 pub mod cinepak;
+pub mod d3d;
 pub mod ddraw;
 pub mod dialog;
 pub mod dinput;
@@ -33,6 +34,7 @@ pub mod input_clock;
 pub mod kernel32;
 pub mod menu;
 pub mod menupad;
+pub mod miles;
 pub mod misc;
 pub mod mmio;
 pub mod module;
@@ -1377,6 +1379,7 @@ pub(crate) fn find_import(dll: &str, name: &str) -> Option<&'static Import> {
         ],
         "OLE32.DLL" => &[dshow::IMPORTS, misc::IMPORTS],
         "DINPUT.DLL" => &[dinput::IMPORTS],
+        "MSS32.DLL" => &[miles::IMPORTS],
         "AVIFIL32.DLL" | "MSVFW32.DLL" => &[avi::IMPORTS, misc::IMPORTS],
         _ => &[misc::IMPORTS],
     };
