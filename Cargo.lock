@@ -949,22 +949,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a"
 
 [[package]]
-name = "fcop_plain"
-version = "0.1.0"
-dependencies = [
- "recomp",
- "win32",
-]
-
-[[package]]
-name = "fcop_plain_launcher"
-version = "0.1.0"
-dependencies = [
- "fcop_plain",
- "launcher",
-]
-
-[[package]]
 name = "fdeflate"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

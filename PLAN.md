@@ -263,8 +263,14 @@ Found by comparing each port's `crates/` with the kit's history. Done: the four 
   - bd2324b (key repeat folded): all but rustemonium and rustemonium2.
   - 9f9aeb5 (limiter after the mix): all but rustemonium, rustemonium2 and ultimate_race_rust.
   - 7b37983 (sound without gaps): expendable_rust, motorhead_rust, rustcoil.
-- [ ] fcop_plain: four functions are not compiled (0x45b6db, 0x45b7cc, 0x45dab0, 0x45dac1:
-  "uses value arg from non-dominating block"), older than these changes; the first mission runs.
+- [ ] Lifter: Cranelift's verifier refuses four of Future Cop's functions (0x45b6db, 0x45b7cc,
+  0x45dab0, 0x45dac1: "uses value arg from non-dominating block"; seen with the example
+  removed on 2026-12-20, the game in future_rust_cop/game_files). Find the pattern, make a
+  snippet test of it in the kit, fix it there.
+- Removed 2026-12-20 (the user): `examples/fcop_plain` (Future Cop on the kit) and the kit's
+  `game_files/` (moved to future_rust_cop/game_files). The kit holds no game; what the example
+  showed in general (functions read at run time, a patch table, `launcher::Plain`) is in the
+  template's comments. "Checked with fcop_plain" above is history.
 
 ### Other
 

@@ -699,8 +699,7 @@ accelerator).
 The template's launcher is a workspace of its own (egui's dependencies stay out of the game's
 Cargo.lock), using the game crate as a library (`src/lib.rs`: `GAME`):
 `cargo build --release --manifest-path launcher/Cargo.toml`, and ship `<game>-launcher` next to
-the game's program. The kit's check: `cargo build --release -p fcop_plain -p
-fcop_plain_launcher`, the launcher started from the folder with `game_files`.
+the game's program. `launcher::Plain` is egui's own look, for a port that has none yet.
 
 ## 9. Sound, video, network, installation
 

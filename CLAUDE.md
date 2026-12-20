@@ -12,7 +12,9 @@ core and stay that way (they do not move onto the kit). New games start from `te
 with their own copy of the crates.
 
 Only code is shared. **Never commit anything derived from a game's EXE** (code, data, the
-EXE's function list belongs in the game's repository, not here).
+EXE's function list belongs in the game's repository, not here). **No game in the kit**: no
+game's crate, example or files (`game_files/`), only general code, examples and lessons any
+game can use. A game is checked in its own port; the kit by its own tests and the template.
 
 ## The user
 
@@ -138,19 +140,14 @@ EXE's function list belongs in the game's repository, not here).
 - `crates/tools`: `rtools` (imports, missing, simd (MMX/SSE/3DNow! instructions by feature, and
   the CPUID calls: which faster paths a game or DLL has), dis, at, smc, dialogs, iso, movie, vermap,
   vermatch).
-- `examples/fcop_plain`: Future Cop with only its `Identity`, patch table and function list
-  (lib.rs; `launcher/` its launcher in the plain look)
-  (read at run time from `--functions`, default ../future_rust_cop/data/functions.json): the
-  check that the framework runs a real game. Run with the EXE's path as argument (a copy of the
-  game files: setup and the registry write into the EXE's folder).
 - `template/` + `tools/new-game.ps1`: a new game project. The script **copies** crates/recomp,
   win32 and tools into it (no dependency on this repo; the kit's commit goes into its PLAN.md).
 - `docs/GUIDE.md` the way through a port, `docs/LESSONS.md` the traps.
 
 ## Checks
 
-- `cargo test --release --workspace` (snippet tests of the lifter, x87, SMC, discovery, images).
-- `rtools missing <FCopLAPD.exe> --functions ../future_rust_cop/data/functions.json`: 2176
-  functions, 0 unsupported (without `--functions`: 1737 found).
-- fcop_plain with `--no-video --shot=... --input="8000:click@484,303"`: main menu,
-  then the first mission.
+- `cargo test --release --workspace` (snippet tests of the lifter, x87, SMC, discovery,
+  images, and of the Windows layer: guest memory and COM calls as a game makes them).
+- `cargo check --release` in `crates/launcher` (not in the workspace).
+- A change that a game should show (a lifter fix, input, drawing): checked in a port that has
+  the game (its own copy of the crates), never with a game in the kit.

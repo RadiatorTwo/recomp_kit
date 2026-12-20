@@ -57,6 +57,10 @@ impl Game for MyGame {
     fn functions(&self, img: &recomp::image::Image) -> Vec<(u32, u32, String)> {
         // a Ghidra export, when there is one (only function boundaries: fine to commit):
         // recomp::image::load_functions(include_str!("../data/functions.json"))
+        // or read at run time from a command-line option (`config::env("FUNCTIONS")` is
+        // `--functions=<file>`):
+        // let path = recomp::config::env("FUNCTIONS").unwrap_or_else(|| "data/functions.json".into());
+        // recomp::image::load_functions(&std::fs::read_to_string(&path).unwrap())
         let mut code = recomp::discover::Code::new(img);
         let mut seeds = vec![(img.entry, "entry".into())];
         // the DllMain and exports of the game's DLLs (`dlls`), else they are never compiled
@@ -67,7 +71,13 @@ impl Game for MyGame {
     }
 
     fn smc(&self) -> SmcSpec {
-        // self-modifying code beyond `mov [code], x` (see `rtools smc`)
+        // self-modifying code beyond `mov [code], x` (see `rtools smc`). A game that copies
+        // code variants from a table over its own code (a software renderer for the 555 and
+        // 565 pixel formats) names the table, an address of the reference version:
+        // SmcSpec {
+        //     patch_tables: vec![recomp::smc::PatchTable { at: recomp::ver::Us(0x48ea20).at(), variants: 2 }],
+        //     imm_fields: Vec::new(),
+        // }
         SmcSpec::default()
     }
 

@@ -11,6 +11,7 @@
 mod look;
 
 fn main() -> launcher::eframe::Result {
+    // (`launcher::Plain` instead of `look::GameLook`: egui's own look, while there is none yet)
     let mut l = launcher::Launcher::new(&mygame::GAME, look::GameLook, "mygame");
     l.version = env!("CARGO_PKG_VERSION");
     // l.icon = Some(launcher::egui::IconData { rgba, width, height });
