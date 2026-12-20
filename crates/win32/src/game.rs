@@ -195,7 +195,8 @@ pub trait Game: Sync {
 
     /// The axes winmm joystick `n` (pad n) reports to joyGetPosEx: X Y Z R U V, -1...1, 0 the
     /// centre. Default `dinput::joystick_axes`: left stick X/Y, triggers on Z, right stick R/U
-    /// (POD: the triggers as gas and brake on Y).
+    /// (POD: the triggers as gas and brake on Y). `Pad::stick` is raw: a game's own axes take
+    /// the dead zone off with `dinput::out_of_dead_zone`.
     fn joystick_axes(&self, _n: u32, pad: &crate::platform::dinput::Pad) -> [f32; 6] {
         crate::platform::dinput::joystick_axes(pad)
     }

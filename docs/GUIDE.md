@@ -564,7 +564,7 @@ on `Game::options_key` (F10. The game does not see the key, so choose one it doe
 game gives its pages with `Game::options`. Without pages there is no menu. Ready rows:
 `fullscreen`, `window_size` (resolution), `anti_aliasing`, `textures`, `frame_rate_display`,
 `vsync` and `max_fps` (`platform::frame_limit`, for a game whose logic takes its time step
-from the clock: call `frame_limit::pace` at each swap).
+from the clock: call `frame_limit::pace` at each swap), `pad_dead_zone` (the gamepad's sticks).
 Your own with `Row::on_off` / `Row::choice` (use and save values at once, mostly with
 `Setting`). What a game needs depends on the game: widescreen only with 8c, effects only once
 there are any, the gamepad layout.
@@ -592,7 +592,11 @@ A game that reads joysticks through winmm (joyGetDevCapsA, joyGetPosEx) gets pad
 joystick n (`dinput::JOY_IMPORTS`; with one pad there is no joystick 1): axes 0...65535,
 buttons A B X Y LB RB Back Start L3 R3, the D-pad as the hat. `Game::joystick_axes` puts
 values on the axes (default: left stick X/Y, triggers on Z; POD: the triggers as pedals on
-Y, where its "Wheel" takes gas and brake). Menus that know the keyboard: `Game::pad_keys`
+Y, where its "Wheel" takes gas and brake).
+`Pad::stick` is raw, without a dead zone: your own bindings take it off once with
+`dinput::out_of_dead_zone` (setting `PadDeadZone`, 10% by default, row `options::pad_dead_zone`).
+DirectInput and the default winmm axes do so already, DirectInput with the game's own dead zone
+if that is larger. Menus that know the keyboard: `Game::pad_keys`
 makes the first pad's buttons keys while the game returns them (POD: D-pad and stick as
 arrows, A Enter, B Escape; empty while a race runs, which a hook on its per-frame steering
 tells).

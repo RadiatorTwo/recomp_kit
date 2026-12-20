@@ -263,6 +263,21 @@ pub fn max_fps() -> Row {
     )
 }
 
+/// The sticks' dead zone (`dinput::pad_dead_zone`).
+pub fn pad_dead_zone() -> Row {
+    use super::dinput::{DEAD_ZONES, pad_dead_zone, set_pad_dead_zone};
+    Row::choice(
+        "Dead zone",
+        "Stick travel ignored around the middle. 0 for hall-effect sticks",
+        || {
+            let cur = DEAD_ZONES.iter().position(|&v| v == pad_dead_zone());
+            let text = DEAD_ZONES.iter().map(|v| format!("{v}%")).collect();
+            (text, cur.unwrap_or(0))
+        },
+        |k| set_pad_dead_zone(DEAD_ZONES[k]),
+    )
+}
+
 pub fn frame_rate_display() -> Row {
     Row::on_off(
         "Frame rate display",

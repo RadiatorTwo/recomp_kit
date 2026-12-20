@@ -18,10 +18,12 @@
 
 use super::setting::Setting;
 use super::{Import, alloc, arg, free, guest_call, log, mem, put_cstr};
-use gilrs::{Axis, Button, Gilrs};
+use gilrs::ev::filter::{Filter, Jitter, axis_dpad_to_button};
+use gilrs::{Axis, Button, Gilrs, GilrsBuilder};
 use recomp::rt::Cpu;
 use std::cell::RefCell;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const DI_OK: u32 = 0;
@@ -83,6 +85,7 @@ macro_rules! pad_log {
 /// buttons (bit n = button n), Start.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Pad {
+    /// as the pad gives them, without a dead zone (`out_of_dead_zone`)
     pub stick: [f32; 4],
     /// right and left trigger, 0 (at rest) ... 1 (fully pulled)
     pub triggers: [f32; 2],
@@ -100,6 +103,51 @@ impl Pad {
     pub fn start(&self) -> bool {
         self.start
     }
+}
+
+/// The choices for the sticks' dead zone, in percent of their travel (0 for hall-effect sticks).
+pub const DEAD_ZONES: [u32; 8] = [0, 3, 5, 8, 10, 12, 16, 20];
+/// what gilrs took off by itself on Windows
+const DEAD_ZONE_DEFAULT: u32 = 10;
+/// The setting `PadDeadZone`, `u32::MAX` until read.
+static PAD_DEAD_ZONE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The setting: the sticks' dead zone in percent.
+pub fn pad_dead_zone() -> u32 {
+    let v = PAD_DEAD_ZONE.load(Ordering::Relaxed);
+    if v != u32::MAX {
+        return v;
+    }
+    if !super::has_game_dir() {
+        return DEAD_ZONE_DEFAULT;
+    }
+    let v = super::advapi32::value("", "PadDeadZone")
+        .and_then(|(_, d)| Some(u32::from_le_bytes(d.get(..4)?.try_into().ok()?)))
+        .filter(|v| DEAD_ZONES.contains(v))
+        .unwrap_or(DEAD_ZONE_DEFAULT);
+    PAD_DEAD_ZONE.store(v, Ordering::Relaxed);
+    v
+}
+
+pub fn set_pad_dead_zone(percent: u32) {
+    PAD_DEAD_ZONE.store(percent, Ordering::Relaxed);
+    super::advapi32::set_value("", "PadDeadZone", 4, &percent.to_le_bytes());
+}
+
+/// A stick (x, y) less the dead zone of the setting: 0 inside it, from 0 to 1 outside.
+pub fn out_of_dead_zone(stick: [f32; 2]) -> [f32; 2] {
+    beyond(stick, pad_dead_zone() as f32 / 100.0)
+}
+
+/// A stick less a dead zone around its middle (0...1).
+fn beyond([x, y]: [f32; 2], zone: f32) -> [f32; 2] {
+    // (a pad whose sticks reach a square's corners: fully out there, the corner kept)
+    let far = x.hypot(y).min(1.0);
+    if far <= zone {
+        return [0.0, 0.0];
+    }
+    let k = (far - zone) / (1.0 - zone) / far;
+    [x * k, y * k]
 }
 
 /// A connected pad: its state, the buttons pressed since the game last read it (a short press
@@ -415,9 +463,15 @@ fn log_event(id: usize, e: &gilrs::EventType) {
     }
 }
 
+/// gilrs without its dead zone filter (10% on Windows, the driver's on Linux), which came on
+/// top of the game's or the port's own: `Pad::stick` is the raw value. Its other default
+/// filters run in `update`.
 fn new_gilrs() -> Option<&'static mut Gilrs> {
     gilrs_core::set_trace(trace());
-    let g = Gilrs::new()
+    let g = GilrsBuilder::new()
+        .with_default_filters(false)
+        .set_update_state(false)
+        .build()
         .map_err(|e| log!("warn: no gamepads: {e}"))
         .ok()?;
     Some(Box::leak(Box::new(g)))
@@ -503,7 +557,16 @@ fn update() {
             return;
         };
         let mut pressed: Vec<(usize, u32)> = Vec::new();
+        let jitter = Jitter::new();
         while let Some(e) = g.next_event() {
+            let Some(e) = Some(e)
+                .filter_ev(&axis_dpad_to_button, g)
+                .filter_ev(&jitter, g)
+                .filter(|e| !e.is_dropped())
+            else {
+                continue;
+            };
+            g.update(&e);
             match e.event {
                 gilrs::EventType::Connected => match g.connected_gamepad(e.id) {
                     Some(p) => pad_log!("connected: {}", p.name()),
@@ -1105,8 +1168,9 @@ fn acquire(c: &mut Cpu) -> u32 {
     DI_OK
 }
 
-/// An axis value in the device's range: the stick outside its dead zone, else exactly the
-/// centre (the game tests the sign).
+/// An axis value in the device's range: the stick outside its dead zone (the game's or the
+/// setting's, the larger: never one on top of the other), else exactly the centre (the game
+/// tests the sign).
 fn axis_value(d: u32, axis: u32, p: &Pad) -> u32 {
     let m = mem();
     let (lo, hi) = (
@@ -1114,6 +1178,7 @@ fn axis_value(d: u32, axis: u32, p: &Pad) -> u32 {
         m.rd32(d + RANGE + 8 * axis + 4) as i32 as f32,
     );
     let dz = m.rd32(d + DEAD_ZONE + 4 * axis).min(9999) as f32 / 10000.0;
+    let dz = dz.max(pad_dead_zone() as f32 / 100.0);
     let s = p.stick[axis as usize].clamp(-1.0, 1.0);
     let v = if s.abs() > dz {
         s.signum() * (s.abs() - dz) / (1.0 - dz)
@@ -1218,14 +1283,16 @@ const JOY_BUTTONS: [u32; 10] = [3, 2, 4, 5, 6, 7, 8, u32::MAX, 10, 9];
 
 /// The default axes for joyGetPosEx (X Y Z R U V, -1...1, 0 the centre): the left stick on
 /// X and Y, the triggers on Z (RT towards +, LT towards -, as Windows reports an Xbox pad),
-/// the right stick on R and U.
+/// the right stick on R and U, the sticks less the dead zone (`out_of_dead_zone`).
 pub fn joystick_axes(p: &Pad) -> [f32; 6] {
+    let [x, y] = out_of_dead_zone([p.stick[0], p.stick[1]]);
+    let [r, u] = out_of_dead_zone([p.stick[2], p.stick[3]]);
     [
-        p.stick[0],
-        p.stick[1],
+        x,
+        y,
         p.triggers[0] - p.triggers[1],
-        p.stick[2],
-        p.stick[3],
+        r,
+        u,
         0.0,
     ]
 }
@@ -1900,6 +1967,21 @@ mod tests {
         let mut owner = None;
         assert_eq!(menu_pad(&lb, &mut owner, 0).buttons, 0);
         assert_eq!(menu_pad(&lb, &mut owner, 1 << 6).buttons, 1 << 6);
+    }
+
+    #[test]
+    fn dead_zone_once_and_round() {
+        assert_eq!(beyond([0.06, -0.06], 0.1), [0.0, 0.0]);
+        assert_eq!(beyond([0.02, 0.0], 0.0), [0.02, 0.0]);
+        assert_eq!(beyond([0.0, 0.0], 0.0), [0.0, 0.0]);
+        let near = |a: [f32; 2], b: [f32; 2]| {
+            assert!((a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5, "{a:?} {b:?}");
+        };
+        // from 0 at its edge to 1 fully out, the direction kept
+        near(beyond([0.55, 0.0], 0.1), [0.5, 0.0]);
+        near(beyond([-1.0, 0.0], 0.1), [-1.0, 0.0]);
+        near(beyond([0.6, 0.8], 0.1), [0.6, 0.8]);
+        near(beyond([1.0, -1.0], 0.1), [1.0, -1.0]);
     }
 
     #[test]
