@@ -635,6 +635,26 @@ the next call; the game's force feedback, or where another version of the game v
 future_rust_cop `rumble.rs`); the kit sends it through gilrs (Windows.Gaming.Input with
 strong and weak swapped, as an Xbox One Elite pad had them; evdev; IOKit) or the DualSense's
 own output report. `options::vibration(p)` turns it off per player.
+A game's own DirectInput force feedback works without the port: the pads report it
+(`force_feedback.rs`), constant forces and ramps move the big motor, periodic effects the small
+one (an endless one only beyond its lowest strength while it plays: a wheel game's steady road
+shaking), conditions (a wheel's spring) nothing. The settings menu, Unacquire and a pause of the
+game's stop them. `options::road_rumble()` turns the steady part of the shaking down (bumps stay).
+A game that makes effects but never plays them (Future Cop) stays still: give it `rumble` where
+another version of it vibrates.
+Racing wheels (`wheel.rs`): `options::wheel_steering()` learns the steering by turning the
+wheel (any axis, either way round); it becomes that device's left stick x, linear and without
+the dead zone (`Pad::wheel`; `Pad::left_stick` takes the dead zone off a pad's stick only), fully
+out at `options::wheel_turn()` of the wheel's lock. Its pedals and buttons are no pad's: a
+binding row gets them as `Bound::Device` (moved past half while the row waits; a pedal any way
+round, by its rest). The port keeps them (`wheel::to_bytes`, `from_bytes`, a REG_BINARY per
+binding) and hands all of them to `wheel::set_device_controls`; `Pad::device[k]` is then each
+one's value (0...1, recorded and replayed as `pad@D0=0.5`). A device with a pedal bound gives
+no triggers (its clutch is often one of them). The wheel's forces (`wheel_force.rs`, Windows:
+DirectInput 8, exclusive while the window is in front; Linux: evdev): a centring spring and the
+pad's motors as shakes, each with its own strength (`options::wheel_centring()`,
+`options::wheel_effects()`; not `vibration`). Example: motorhead_rust `pad.rs`. The launcher
+leaves binding and learning rows out (pads are read in the game).
 Button pictures: bindings whose text is made with `options::pad_names(mask)` show each pad
 control as a picture when the game gives two atlases (`Game::pad_glyphs`: Xbox and
 PlayStation PNGs, the layout in its doc), else by name; `options::button_pictures()` chooses

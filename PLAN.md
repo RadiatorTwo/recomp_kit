@@ -235,11 +235,26 @@ Found by comparing each port's `crates/` with the kit's history. Done: the four 
   display with the logic locked; and rust_ignition's turns just after a refresh (an eighth)
   against the kit's halfway between two, with a picture log (Ignition at 240 Hz: a quarter of
   the pictures a refresh early or late with halfway, before the refreshes were smoothed).
-- [ ] Into the kit, next: motorhead_rust's force feedback effects and wheels (`dinput.rs`,
-  `wheel_force.rs`, ~1100 lines; `dinput.rs` differs from the kit's by now).
+- [x] From motorhead_rust 34e39c1 (2026-12-20): the game's own force feedback
+  (`force_feedback.rs`: the pads report it; several effects at once, of each motor the
+  strongest; a rest only for endless periodic effects set while playing, so a one-off shake is
+  felt in full; stopped by Unacquire, DIES_SOLO, Release, the settings menu, a savestate whose
+  effect is gone; GetEffectInfo), wheels (`wheel.rs`: steering learned, `Wheel turn` in the kit
+  for every game, devices' controls for a port's bindings, `Pad::device`, `pad@D0`), the wheel's
+  forces (`wheel_force.rs`; tried again while the window is not in front, where motorhead_rust
+  gave up for good; the wheel no longer shaken by gilrs too), triggers recorded as far as
+  pulled. Settings rows `road_rumble`, `wheel_steering`, `wheel_turn`, `wheel_centring`,
+  `wheel_effects`. In the F10 menu a waiting row takes every pad button and Start. Not taken:
+  `PortEffect` (`rumble_for` does it), stick directions as bindings (rust_pod_gold's, later),
+  the launcher's binding rows, the old pedal rows' move. Checked: tests (a game's calls through
+  guest memory onto the motors, learning, the menu's waiting rows); fcop_plain's first mission
+  (Future Cop makes three effects and plays none: still); the F10 rows with the scripted pad
+  (Y and Start bound, `Move it...` waits past RT, B gives up). Not checked: a real wheel and
+  real motors (none here), Linux.
 - [ ] Into the kit, later: slider rows and mouse speed (expendable_rust), tabs in several lines
   and stick directions as bindings (rust_pod_gold), relative mouse motion in recordings
-  (rustcoil), checkpoints in recordings (rust_ignition), `glide::set_columns` (ultimate_race_rust).
+  (rustcoil), checkpoints in recordings (rust_ignition), `glide::set_columns` (ultimate_race_rust),
+  binding and learning rows in the launcher (motorhead_rust's `page_tab`, `dinput::poll_outside`).
   Large, when a game needs them: Direct3D 6 / DirectDraw 4 and Miles (expendable_rust),
   `sgl_list.rs` (rust_pod_gold), shadows (motorhead_rust).
 - [ ] Kit fixes missing in ports (seen in the code, whether a game is affected is not tested):

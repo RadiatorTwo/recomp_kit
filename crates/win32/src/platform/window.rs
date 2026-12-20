@@ -212,6 +212,7 @@ pub fn pump(wait: Duration) {
         static START: Mutex<(bool, bool)> = Mutex::new((false, false));
         if h.app.options.is_some() {
             let clock = super::kernel32::guest_us();
+            super::force_feedback::hold(true);
             super::dinput::poll();
             let mut held = super::dinput::menu_state(OPTIONS_BUTTONS).0.buttons();
             while h.app.options.is_some() {
@@ -227,6 +228,7 @@ pub fn pump(wait: Duration) {
             // is no key for the game (only its going up is); let go of while the menu was open,
             // the key the game got goes up now. Else the next Start would be no new press.
             super::dinput::forget_presses();
+            super::force_feedback::hold(false);
             let held = super::dinput::current_pad(0).start();
             let mut start = START.lock().unwrap();
             start.0 = held;
@@ -283,6 +285,9 @@ const WM_COMMAND: u32 = 0x111;
 /// `options_pad`), besides `dinput`'s menu buttons.
 const OPTIONS_BUTTONS: u32 = (1 << 4) | (1 << 6) | (1 << 7);
 
+/// Every button of a pad: each takes its turn while a binding waits for one.
+const ALL_BUTTONS: u32 = 0x7fff;
+
 /// The first pad's buttons as keys while the game asks for them (`Game::pad_keys`: its menus
 /// that know the keyboard); the left stick counts as the D-pad. A key goes down with its button
 /// and up with it, or when the game stops asking.
@@ -299,8 +304,9 @@ fn pad_keys(input: &mut VecDeque<Input>) {
     for (on, bit) in [
         (p.stick[1] < -0.5, 11),
         (p.stick[1] > 0.5, 12),
-        (p.stick[0] < -0.5, 13),
-        (p.stick[0] > 0.5, 14),
+        // (a wheel's steering is no D-pad)
+        (!p.wheel && p.stick[0] < -0.5, 13),
+        (!p.wheel && p.stick[0] > 0.5, 14),
     ] {
         b |= (on as u32) << bit;
     }
@@ -1402,17 +1408,26 @@ impl App {
     }
 
     /// The pads while the settings menu is open: each button pressed (since `held`) goes to it;
-    /// Start closes it. Returns the buttons held now.
+    /// Start closes it (a row waiting takes it: control 15). Returns the buttons held now.
     fn options_pad(&mut self, held: u32) -> u32 {
         use super::options::PadMenu;
         let start = super::dinput::poll() == Some(true);
-        let now = super::dinput::menu_state(OPTIONS_BUTTONS).0.buttons();
+        // a row waiting takes any button, the menu only its own
+        let capturing = self.options.as_ref().is_some_and(|m| m.capturing());
+        let buttons = if capturing { ALL_BUTTONS } else { OPTIONS_BUTTONS };
+        let now = super::dinput::menu_state(buttons).0.buttons();
         let Some(m) = &mut self.options else {
             return now;
         };
         let mut actions = Vec::new();
-        let mut open = !start;
-        for b in (0..15).filter(|&b| (now & !held) >> b & 1 != 0) {
+        // a control just learned: its press (a wheel's button) is not the menu's
+        let learned = m.learn();
+        let mut open = !start || capturing;
+        if start && capturing && !learned {
+            let _ = m.pad(15, PadMenu::None, &mut actions);
+        }
+        let pressed = if learned { 0 } else { now & !held };
+        for b in (0..15).filter(|&b| pressed >> b & 1 != 0) {
             // our button numbers (`dinput::CONTROLS`)
             let what = match b {
                 11 => PadMenu::Up,
@@ -1437,7 +1452,7 @@ impl App {
         for a in actions {
             self.options_action(a);
         }
-        if now != held || !open {
+        if now != held || !open || learned || start {
             match &self.options {
                 Some(m) => {
                     let px = m.render(crate::game::game().options_key());

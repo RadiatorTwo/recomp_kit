@@ -12,18 +12,24 @@
 //! On Windows DualSense and DualSense Edge pads are read over HID instead (`dualsense.rs`):
 //! Windows offers them only as raw controllers, which gilrs did not recognise.
 //!
+//! Racing wheels and other devices' controls are learned by moving them (`wheel.rs`). The game's
+//! force feedback (`force_feedback.rs`) and what the port asks for (`rumble`) go to the pads'
+//! motors and to a wheel (`wheel_force.rs`).
+//!
 //! gilrs lives on the main thread and is polled at every `window::pump`; the game's threads
 //! read the last state. `--pad-log` logs pads and the game's use of them. `pad@...`
 //! items in `--input` drive a scripted pad (pad 0, before the real ones).
 
+use super::force_feedback::{self, DIDC_FORCEFEEDBACK};
 use super::setting::Setting;
+use super::wheel::{self, DEVICE_CONTROLS};
 use super::{Import, alloc, arg, free, guest_call, log, mem, put_cstr};
 use gilrs::ev::filter::{Filter, Jitter, axis_dpad_to_button};
 use gilrs::{Axis, Button, Gilrs, GilrsBuilder};
 use recomp::rt::Cpu;
 use std::cell::RefCell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const DI_OK: u32 = 0;
@@ -41,7 +47,7 @@ const DIPH_DEVICE: u32 = 0;
 const DIPH_BYOFFSET: u32 = 1;
 
 /// A GUID as its 16 bytes in memory.
-const fn guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> [u8; 16] {
+pub(super) const fn guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> [u8; 16] {
     let (a, b, c) = (d1.to_le_bytes(), d2.to_le_bytes(), d3.to_le_bytes());
     [
         a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d4[0], d4[1], d4[2], d4[3], d4[4], d4[5],
@@ -76,8 +82,13 @@ pub fn pad_log_on() -> bool {
 }
 
 macro_rules! pad_log {
-    ($($t:tt)*) => { if trace() { log!("pad: {}", format!($($t)*)) } };
+    ($($t:tt)*) => {
+        if $crate::platform::dinput::pad_log_on() {
+            $crate::platform::log!("pad: {}", format!($($t)*))
+        }
+    };
 }
+pub(super) use pad_log;
 
 // ---- pad state --------------------------------------------------------------------------------
 
@@ -89,11 +100,28 @@ pub struct Pad {
     pub stick: [f32; 4],
     /// right and left trigger, 0 (at rest) ... 1 (fully pulled)
     pub triggers: [f32; 2],
+    /// the left stick's x is a wheel's steering (`wheel`): linear, no dead zone wanted
+    pub wheel: bool,
+    /// the device controls the port bound (`wheel::set_device_controls`), each 0 (at rest) ... 1
+    /// (fully moved)
+    pub device: [f32; DEVICE_CONTROLS],
     buttons: u32,
     start: bool,
 }
 
 impl Pad {
+    /// The left stick less the dead zone of the setting (a wheel's steering as it is).
+    pub fn left_stick(&self) -> [f32; 2] {
+        let s = [self.stick[0], self.stick[1]];
+        if self.wheel { s } else { out_of_dead_zone(s) }
+    }
+
+    /// The triggers let go of, as buttons too.
+    pub(super) fn without_triggers(&mut self) {
+        self.triggers = [0.0; 2];
+        self.buttons &= !3;
+    }
+
     /// The buttons held: bit n is our button n (`CONTROLS[n]`).
     pub fn buttons(&self) -> u32 {
         self.buttons
@@ -398,7 +426,7 @@ fn read(g: &gilrs::Gamepad) -> Pad {
     for (b, n) in BUTTONS.into_iter().zip(BUTTON_NUMBERS) {
         buttons |= (g.is_pressed(b) as u32) << n;
     }
-    Pad {
+    let mut pad = Pad {
         stick: [
             g.value(Axis::LeftStickX),
             -g.value(Axis::LeftStickY),
@@ -408,7 +436,10 @@ fn read(g: &gilrs::Gamepad) -> Pad {
         triggers,
         buttons,
         start: g.is_pressed(Button::Start),
-    }
+        ..Pad::default()
+    };
+    wheel::read_into(g, &mut pad);
+    pad
 }
 
 /// True the first time `key` is asked (what the log tells once).
@@ -501,6 +532,7 @@ fn hid_pads() -> Vec<(usize, &'static str, Pad, u32)> {
                 triggers: s.triggers,
                 buttons: s.buttons,
                 start: s.start,
+                ..Pad::default()
             };
             (n, name, pad, pressed)
         })
@@ -521,6 +553,21 @@ fn hid_pad(p: &gilrs::Gamepad, hid: bool) -> bool {
         let _ = (p, hid);
         false
     }
+}
+
+/// HID reads a pad (`hid_pad`), as `update` saw it last.
+static HID: AtomicBool = AtomicBool::new(false);
+
+/// Every device as gilrs sees it now (main thread), without the pads read over HID.
+pub(super) fn gamepads(mut f: impl FnMut(&gilrs::Gamepad)) {
+    GILRS.with(|g| {
+        if let Some(Some(g)) = g.borrow().as_ref() {
+            let hid = HID.load(Ordering::Relaxed);
+            g.gamepads()
+                .filter(|(_, p)| !hid_pad(p, hid))
+                .for_each(|(_, p)| f(&p));
+        }
+    })
 }
 
 /// Read the pads (main thread, at every pump). Returns Start's new state when it changed on the
@@ -551,6 +598,9 @@ fn update() {
         .into_iter()
         .collect();
     let hid = hid_pads();
+    HID.store(!hid.is_empty(), Ordering::Relaxed);
+    // the learned steering wheel, when connected: its id, vendor and product (`wheel_force`)
+    let mut steering = None;
     GILRS.with(|g| {
         let mut g = g.borrow_mut();
         let Some(g) = g.get_or_insert_with(new_gilrs) else {
@@ -577,7 +627,14 @@ fn update() {
                 }
                 ref ev => {
                     log_event(e.id.into(), ev);
-                    if let Some(b) = pressed_by(e.id.into(), ev) {
+                    // (a wheel's pedals are bound: its triggers are not read)
+                    let no_triggers = || {
+                        g.connected_gamepad(e.id)
+                            .is_some_and(|p| wheel::has_pedals(p.name()))
+                    };
+                    if let Some(b) =
+                        pressed_by(e.id.into(), ev).filter(|&b| b > 1 || !no_triggers())
+                    {
                         pressed.push((e.id.into(), 1 << b));
                     }
                 }
@@ -602,6 +659,12 @@ fn update() {
                     }
                 }),
         );
+        if let Some(a) = wheel::steering() {
+            steering = g
+                .gamepads()
+                .find(|(_, p)| p.name() == a.device)
+                .and_then(|(id, p)| Some((id.into(), p.vendor_id()?, p.product_id()?)));
+        }
     });
     now.extend(hid.into_iter().map(|(n, name, pad, new)| {
         let id = Some(HID_IDS + n);
@@ -642,13 +705,14 @@ fn update() {
             v[k] = v[k].max(p.triggers[k]);
         }
         v[15] = p.start as u8 as f32;
-        v[16..].copy_from_slice(&[p.stick[0], -p.stick[1], p.stick[2], -p.stick[3]]);
+        v[16..20].copy_from_slice(&[p.stick[0], -p.stick[1], p.stick[2], -p.stick[3]]);
+        v[20..].copy_from_slice(&p.device);
         super::record::pad(&v);
     }
     // Start is player 1's (the pause); menus take it from the pad that works them (`menupad`)
     let (was, start) = (game_pad(&pads, 0).start, game_pad(&now, 0).start);
     *pads = now;
-    send_rumble(&pads);
+    send_rumble(&pads, steering);
     if was != start {
         *START.lock().unwrap() = Some(start);
     }
@@ -662,25 +726,30 @@ const MENU_BUTTONS: u32 = (1 << 2) | (1 << 3) | (0xf << 11);
 /// One pad works the menus at a time: the first that presses a menu button, Start or moves its
 /// left stick past 0.5 keeps them until all of that is let go (the stick back under 0.35); then
 /// a released state between owners lets the menu end a click before another pad takes over.
-/// `extra` are more buttons that take the menus.
+/// `extra` are more buttons that take the menus. A wheel's steering works no menu: turned and
+/// left there it would keep them.
 fn menu_pad(pads: &[Entry], owner: &mut Option<Option<usize>>, extra: u32) -> Pad {
     let active = |p: &Pad, stick: f32| {
         p.start
             || p.buttons & (MENU_BUTTONS | extra) != 0
-            || p.stick[0].abs().max(p.stick[1].abs()) >= stick
+            || !p.wheel && p.stick[0].abs().max(p.stick[1].abs()) >= stick
+    };
+    let taken = |p: &Pad| Pad {
+        stick: if p.wheel { [0.0; 4] } else { p.stick },
+        ..*p
     };
     if let Some(id) = *owner {
         if let Some(e) = pads.iter().find(|e| e.id == id)
             && active(&e.pad, 0.35)
         {
-            return e.pad;
+            return taken(&e.pad);
         }
         *owner = None;
         return Pad::default();
     }
     if let Some(e) = pads.iter().find(|e| active(&e.pad, 0.5)) {
         *owner = Some(e.id);
-        return e.pad;
+        return taken(&e.pad);
     }
     Pad::default()
 }
@@ -714,18 +783,43 @@ pub fn rumble_for(player: usize, weak: u8, strong: u8, hold: Duration) {
     }
 }
 
-/// Each pad's motors: the strongest of the players that read it.
-fn send_rumble(pads: &[Entry]) {
+/// Each pad's motors: the strongest of the players that read it, of what the port asks for
+/// (`rumble`) and the game's own effects. `steering`: the learned wheel (id, vendor, product),
+/// which its forces shake instead, as strong as their own setting says (not `VIBRATION`).
+fn send_rumble(pads: &[Entry], steering: Option<(usize, u16, u16)>) {
     let now = Instant::now();
-    let wanted = RUMBLE.lock().unwrap().map(|(w, s, until)| match until {
+    let stronger = |a: (u8, u8), b: (u8, u8)| (a.0.max(b.0), a.1.max(b.1));
+    let port = RUMBLE.lock().unwrap().map(|(w, s, until)| match until {
         Some(t) if t <= now => (0, 0),
         _ => (w, s),
     });
+    let game = force_feedback::motors(now);
+    let wanted = [0, 1].map(|p| stronger(port[p], game[p]));
+    if trace() {
+        static LAST: Mutex<[(u8, u8); 2]> = Mutex::new([(0, 0); 2]);
+        if std::mem::replace(&mut *LAST.lock().unwrap(), wanted) != wanted {
+            pad_log!("motors (weak, strong) of the players: {wanted:?}");
+        }
+    }
+    // pad k's motors, from those of its players that `on` takes
+    let motors = |k: usize, on: &dyn Fn(usize) -> bool| {
+        (0..2usize)
+            .filter(|&p| on(p) && connected(pads, p as u32).contains(&k))
+            .map(|p| wanted[p])
+            .fold((0, 0), stronger)
+    };
+    let driven = super::wheel_force::update(steering.and_then(|(id, vendor, product)| {
+        let k = pads.iter().position(|e| e.id == Some(id))?;
+        let (weak, strong) = motors(k, &|_| true);
+        Some((vendor, product, [strong, weak].map(|v| v as f32 / 255.0)))
+    }));
+    let wheel = steering.filter(|_| driven).map(|s| s.0);
     for (k, e) in pads.iter().enumerate() {
-        let (weak, strong) = (0..2u32)
-            .filter(|&p| VIBRATION[p as usize].get() && connected(pads, p).contains(&k))
-            .map(|p| wanted[p as usize])
-            .fold((0, 0), |a, m| (a.0.max(m.0), a.1.max(m.1)));
+        let (weak, strong) = if e.id.is_some() && e.id == wheel {
+            (0, 0)
+        } else {
+            motors(k, &|p| VIBRATION[p].get())
+        };
         match e.id {
             #[cfg(windows)]
             Some(id) if id >= HID_IDS => super::dualsense::set_rumble(id - HID_IDS, weak, strong),
@@ -868,15 +962,13 @@ fn together<'a>(pads: impl IntoIterator<Item = &'a Pad>) -> Pad {
     pads.into_iter().fold(Pad::default(), |a, p| {
         let further = |s: usize| {
             let len = |p: &Pad| p.stick[s].hypot(p.stick[s + 1]);
-            if len(p) > len(&a) {
-                [p.stick[s], p.stick[s + 1]]
-            } else {
-                [a.stick[s], a.stick[s + 1]]
-            }
+            if len(p) > len(&a) { p } else { &a }
         };
         let (l, r) = (further(0), further(2));
         Pad {
-            stick: [l[0], l[1], r[0], r[1]],
+            stick: [l.stick[0], l.stick[1], r.stick[2], r.stick[3]],
+            wheel: l.wheel,
+            device: std::array::from_fn(|k| a.device[k].max(p.device[k])),
             triggers: [
                 a.triggers[0].max(p.triggers[0]),
                 a.triggers[1].max(p.triggers[1]),
@@ -907,10 +999,12 @@ fn pad(n: u32) -> Pad {
 }
 
 /// The scripted pad's controls (--input `pad@A*500`, `pad@LX=-1*1000`): our buttons in
-/// order (the D-pad's too), then Start and both sticks' axes (y up, as gilrs has it).
-pub const CONTROLS: [&str; 20] = [
+/// order (the D-pad's too), then Start, both sticks' axes (y up, as gilrs has it) and the device
+/// controls (`Pad::device`, `pad@D0=0.5*1000`).
+pub const CONTROLS: [&str; 20 + DEVICE_CONTROLS] = [
     "RT", "LT", "B", "A", "X", "Y", "LB", "RB", "Back", "R3", "L3", "Up", "Down", "Left", "Right",
-    "Start", "LX", "LY", "RX", "RY",
+    "Start", "LX", "LY", "RX", "RY", "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9",
+    "D10", "D11", "D12", "D13", "D14", "D15",
 ];
 
 /// Set one control of the scripted pad (`CONTROLS[k]`): held when `v` is not 0, or the axis' value.
@@ -932,7 +1026,8 @@ pub fn script(k: usize, v: f32) {
         16 => p.stick[0] = v,
         17 => p.stick[1] = -v,
         18 => p.stick[2] = v,
-        _ => p.stick[3] = -v,
+        19 => p.stick[3] = -v,
+        _ => p.device[k - 20] = v.clamp(0.0, 1.0),
     }
 }
 
@@ -944,7 +1039,7 @@ fn ensure_polled() {
 // ---- IDirectInputA ----------------------------------------------------------------------------
 // object: vtable, references
 
-fn guid_at(p: u32) -> [u8; 16] {
+pub(super) fn guid_at(p: u32) -> [u8; 16] {
     mem().slice(p, 16).try_into().unwrap()
 }
 
@@ -969,14 +1064,14 @@ fn di_query(c: &mut Cpu) -> u32 {
 }
 
 /// AddRef and Release of both interfaces: the count is at +4.
-fn add_ref(c: &mut Cpu) -> u32 {
+pub(super) fn add_ref(c: &mut Cpu) -> u32 {
     let o = arg(c, 0);
     let n = mem().rd32(o + 4) + 1;
     mem().wr32(o + 4, n);
     n
 }
 
-fn release(c: &mut Cpu) -> u32 {
+pub(super) fn release(c: &mut Cpu) -> u32 {
     let o = arg(c, 0);
     let n = mem().rd32(o + 4).saturating_sub(1);
     mem().wr32(o + 4, n);
@@ -1054,11 +1149,11 @@ fn enum_devices(c: &mut Cpu) -> u32 {
     DI_OK
 }
 
-fn ok(_: &mut Cpu) -> u32 {
+pub(super) fn ok(_: &mut Cpu) -> u32 {
     DI_OK
 }
 
-fn not_impl(_: &mut Cpu) -> u32 {
+pub(super) fn not_impl(_: &mut Cpu) -> u32 {
     E_NOTIMPL
 }
 
@@ -1097,7 +1192,8 @@ fn dev_query(c: &mut Cpu) -> u32 {
     DI_OK
 }
 
-/// GetCapabilities(DIDEVCAPS): attached, no force feedback, 2 axes, 15 buttons, no POV.
+/// GetCapabilities(DIDEVCAPS): attached, force feedback (the motors; a pad without them just
+/// stays still), 2 axes, 15 buttons, no POV.
 fn get_capabilities(c: &mut Cpu) -> u32 {
     let p = arg(c, 1);
     let m = mem();
@@ -1107,7 +1203,7 @@ fn get_capabilities(c: &mut Cpu) -> u32 {
     }
     m.slice(p + 4, size as usize - 4).fill(0);
     for (k, v) in [
-        DIDC_ATTACHED,
+        DIDC_ATTACHED | DIDC_FORCEFEEDBACK,
         DIDEVTYPE_JOYSTICK | DIDEVTYPEJOYSTICK_GAMEPAD << 8,
         2,
         15,
@@ -1168,9 +1264,15 @@ fn acquire(c: &mut Cpu) -> u32 {
     DI_OK
 }
 
+/// Unacquire: the pad's effects end.
+fn unacquire(c: &mut Cpu) -> u32 {
+    force_feedback::stop_pad(mem().rd32(arg(c, 0) + 8));
+    DI_OK
+}
+
 /// An axis value in the device's range: the stick outside its dead zone (the game's or the
 /// setting's, the larger: never one on top of the other), else exactly the centre (the game
-/// tests the sign).
+/// tests the sign). A wheel's steering has only the game's.
 fn axis_value(d: u32, axis: u32, p: &Pad) -> u32 {
     let m = mem();
     let (lo, hi) = (
@@ -1178,7 +1280,11 @@ fn axis_value(d: u32, axis: u32, p: &Pad) -> u32 {
         m.rd32(d + RANGE + 8 * axis + 4) as i32 as f32,
     );
     let dz = m.rd32(d + DEAD_ZONE + 4 * axis).min(9999) as f32 / 10000.0;
-    let dz = dz.max(pad_dead_zone() as f32 / 100.0);
+    let dz = if p.wheel {
+        dz
+    } else {
+        dz.max(pad_dead_zone() as f32 / 100.0)
+    };
     let s = p.stick[axis as usize].clamp(-1.0, 1.0);
     let v = if s.abs() > dz {
         s.signum() * (s.abs() - dz) / (1.0 - dz)
@@ -1222,7 +1328,7 @@ static DEVICE: &[Import] = &[
     ("IDirectInputDevice2A::GetProperty", 3, get_property),
     ("IDirectInputDevice2A::SetProperty", 3, set_property),
     ("IDirectInputDevice2A::Acquire", 1, acquire),
-    ("IDirectInputDevice2A::Unacquire", 1, ok),
+    ("IDirectInputDevice2A::Unacquire", 1, unacquire),
     ("IDirectInputDevice2A::GetDeviceState", 3, get_device_state),
     ("IDirectInputDevice2A::GetDeviceData", 5, not_impl),
     ("IDirectInputDevice2A::SetDataFormat", 2, ok),
@@ -1232,14 +1338,30 @@ static DEVICE: &[Import] = &[
     ("IDirectInputDevice2A::GetDeviceInfo", 2, not_impl),
     ("IDirectInputDevice2A::RunControlPanel", 3, ok),
     ("IDirectInputDevice2A::Initialize", 4, ok),
-    ("IDirectInputDevice2A::CreateEffect", 5, not_impl),
-    ("IDirectInputDevice2A::EnumEffects", 4, ok),
-    ("IDirectInputDevice2A::GetEffectInfo", 3, not_impl),
-    ("IDirectInputDevice2A::GetForceFeedbackState", 2, not_impl),
+    (
+        "IDirectInputDevice2A::CreateEffect",
+        5,
+        force_feedback::create_effect,
+    ),
+    (
+        "IDirectInputDevice2A::EnumEffects",
+        4,
+        force_feedback::enum_effects,
+    ),
+    (
+        "IDirectInputDevice2A::GetEffectInfo",
+        3,
+        force_feedback::effect_info,
+    ),
+    (
+        "IDirectInputDevice2A::GetForceFeedbackState",
+        2,
+        force_feedback::state,
+    ),
     (
         "IDirectInputDevice2A::SendForceFeedbackCommand",
         2,
-        not_impl,
+        force_feedback::command,
     ),
     ("IDirectInputDevice2A::EnumCreatedEffectObjects", 4, ok),
     ("IDirectInputDevice2A::Escape", 2, not_impl),
@@ -1285,7 +1407,7 @@ const JOY_BUTTONS: [u32; 10] = [3, 2, 4, 5, 6, 7, 8, u32::MAX, 10, 9];
 /// X and Y, the triggers on Z (RT towards +, LT towards -, as Windows reports an Xbox pad),
 /// the right stick on R and U, the sticks less the dead zone (`out_of_dead_zone`).
 pub fn joystick_axes(p: &Pad) -> [f32; 6] {
-    let [x, y] = out_of_dead_zone([p.stick[0], p.stick[1]]);
+    let [x, y] = p.left_stick();
     let [r, u] = out_of_dead_zone([p.stick[2], p.stick[3]]);
     [
         x,
@@ -1878,13 +2000,14 @@ mod tests {
             buttons: 1,
             stick: [0.3, 0.0, 0.0, -0.9],
             triggers: [0.2, 0.0],
-            start: false,
+            ..Pad::default()
         };
         let b = Pad {
             buttons: 4,
             stick: [-0.5, 0.5, 0.1, 0.0],
             triggers: [0.0, 0.7],
             start: true,
+            ..Pad::default()
         };
         let p = together([&a, &b]);
         assert_eq!(p.buttons, 5);
@@ -1982,6 +2105,38 @@ mod tests {
         near(beyond([-1.0, 0.0], 0.1), [-1.0, 0.0]);
         near(beyond([0.6, 0.8], 0.1), [0.6, 0.8]);
         near(beyond([1.0, -1.0], 0.1), [1.0, -1.0]);
+    }
+
+    /// A wheel turned and left there does not take the menus; its buttons do, without it.
+    #[test]
+    fn wheel_steers_no_menu() {
+        let mut owner = None;
+        let wheel = |buttons| Pad {
+            wheel: true,
+            ..held(buttons, 0.9)
+        };
+        let mut pads = [
+            entry(Some(1), wheel(0), false),
+            entry(Some(2), held(1 << 3, 0.0), false),
+        ];
+        assert_eq!(menu_pad(&pads, &mut owner, 0).buttons, 1 << 3);
+        pads[1].pad = Pad::default();
+        menu_pad(&pads, &mut owner, 0);
+        pads[0].pad = wheel(1 << 3);
+        let p = menu_pad(&pads, &mut owner, 0);
+        assert_eq!((p.buttons, p.stick[0]), (1 << 3, 0.0));
+    }
+
+    #[test]
+    fn wheel_and_pad_together() {
+        let wheel = Pad {
+            wheel: true,
+            ..held(0, 0.04)
+        };
+        let p = together([&Pad::default(), &wheel]);
+        assert!(p.wheel);
+        assert_eq!(p.left_stick(), [0.04, 0.0]);
+        assert!(!together([&wheel, &held(0, 0.5)]).wheel);
     }
 
     #[test]

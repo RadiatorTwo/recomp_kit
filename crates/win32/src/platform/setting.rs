@@ -1,8 +1,52 @@
-//! An on/off setting: a REG_DWORD in the game's key, a command-line switch over it
-//! (`--<env>=0` off, anything else on). Kept in memory after the first read.
+//! Settings, each a REG_DWORD in the game's key, kept in memory after the first read: on or off
+//! (`Setting`, a command-line switch over it: `--<env>=0` off, anything else on), one of a few
+//! numbers (`Choice`).
 
 use super::advapi32;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+
+/// One of a few numbers (percents mostly). Anything else in the registry is the default.
+pub struct Choice {
+    /// `u32::MAX`: not read yet
+    now: AtomicU32,
+    value: &'static str,
+    pub choices: &'static [u32],
+    default: u32,
+}
+
+impl Choice {
+    /// `value`: the registry value's name.
+    pub const fn new(value: &'static str, choices: &'static [u32], default: u32) -> Choice {
+        Choice {
+            now: AtomicU32::new(u32::MAX),
+            value,
+            choices,
+            default,
+        }
+    }
+
+    pub fn get(&self) -> u32 {
+        let v = self.now.load(Ordering::Relaxed);
+        if v != u32::MAX {
+            return v;
+        }
+        if !super::has_game_dir() {
+            return self.default;
+        }
+        let v = advapi32::value("", self.value)
+            .and_then(|(_, d)| Some(u32::from_le_bytes(d.get(..4)?.try_into().ok()?)))
+            .filter(|v| self.choices.contains(v))
+            .unwrap_or(self.default);
+        self.now.store(v, Ordering::Relaxed);
+        v
+    }
+
+    /// Saved, and used from now on.
+    pub fn set(&self, v: u32) {
+        self.now.store(v, Ordering::Relaxed);
+        advapi32::set_value("", self.value, 4, &v.to_le_bytes());
+    }
+}
 
 /// 0 off, 1 on, 2 not read yet.
 pub struct Setting {

@@ -111,7 +111,9 @@ EXE's function list belongs in the game's repository, not here).
   (gamepads, and the system keyboard and mouse with GetDeviceData; on Windows DualSense pads
   over HID, `dualsense.rs`; a pad per player (`assigned`, chosen in `options::player_pad`),
   one pad at a time works the menus (`menu_pad`, with stick hysteresis), vibration
-  `dinput::rumble(player, weak, strong)` through gilrs or the DualSense's output report),
+  `dinput::rumble(player, weak, strong)` through gilrs or the DualSense's output report; the
+  game's own force feedback `force_feedback.rs`; wheels and devices' controls learned by moving
+  them `wheel.rs`, a wheel's centring and shakes `wheel_force.rs`),
   dshow, dplay, misc,
   window, gl, glide (the version before Future Cop's effects; global state, drawn from any
   thread with its own shared context and `Local` objects, `glFlush` only while two threads

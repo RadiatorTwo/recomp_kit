@@ -3559,6 +3559,7 @@ dependencies = [
  "sha2",
  "ttf-parser",
  "vorbis_rs",
+ "windows",
  "windows-sys 0.61.2",
  "winit",
 ]

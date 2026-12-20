@@ -23,6 +23,7 @@ pub mod dsound;
 #[cfg(windows)]
 pub mod dualsense;
 pub mod fill;
+pub mod force_feedback;
 pub mod frame_limit;
 pub mod gdi32;
 pub mod gl;
@@ -48,6 +49,8 @@ pub mod text;
 pub mod tween;
 pub mod user32;
 pub mod waveout;
+pub mod wheel;
+pub mod wheel_force;
 pub mod window;
 
 use recomp::image::Image;

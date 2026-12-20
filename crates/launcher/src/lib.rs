@@ -174,8 +174,10 @@ impl App {
             .options()
             .into_iter()
             .map(|mut p| {
+                // (bindings and controls to learn: in the game, which reads keys and pads)
                 p.rows.retain(|r| {
-                    !r.run_only && !matches!(r.kind, win32::platform::options::Kind::Bind(..))
+                    use win32::platform::options::Kind;
+                    !r.run_only && !matches!(r.kind, Kind::Bind(..) | Kind::Learn(..))
                 });
                 p
             })

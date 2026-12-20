@@ -250,6 +250,7 @@ pub fn load_from(c: &mut Cpu, file: &std::path::Path) -> bool {
         c.stop = stop;
         kernel32::set_object_states(&states);
         kernel32::set_guest_us(clock);
+        super::force_feedback::loaded();
         crate::game::game().on_savestate_load();
         Ok(Ok(()))
     };

@@ -8,15 +8,18 @@
 //! Page Up / Page Down (or Tab) the page, Escape or the menu's key close it. The mouse: a click
 //! on a page's tab turns to it; on a value's left half back, else on. A binding row (`bind`)
 //! waits after Enter or a click for the key (or pad control, `pad`) to bind; Escape gives up,
-//! Delete or Backspace unbinds. A page longer than the panel scrolls, in smaller text.
+//! Delete or Backspace unbinds. A wheel's control is bound by moving it (`Bound::Device`,
+//! `Row::learn`). A page longer than the panel scrolls, in smaller text.
 //!
 //! The same menu shows the game's menu bar (`Menu::bar`, `Game::menu_bar`): its menus are the
 //! pages (Left / Right too), a command row (`Row::command`) does its command and closes it.
 
 use super::dialog::font::{FIRST, GLYPHS};
 use super::dialog::{OV_H, OV_W};
+use super::setting::Choice;
+use super::wheel::{self, DeviceControl};
 use super::window::Input;
-use super::{display, glide, stats};
+use super::{display, glide, stats, wheel_force};
 
 /// One page of the menu (a tab).
 pub struct Page {
@@ -49,16 +52,24 @@ pub enum Kind {
     WindowSize,
     /// a binding: its text, bind what was pressed, unbind
     Bind(Box<dyn Fn() -> String>, Box<dyn Fn(Bound)>, Box<dyn Fn()>),
+    /// an axis learned by moving it (`wheel::learned_axis`): its text, take it, unbind
+    Learn(
+        Box<dyn Fn() -> String>,
+        Box<dyn Fn(DeviceControl)>,
+        Box<dyn Fn()>,
+    ),
     /// a command: Enter or a click does it and closes the menu (the game's menu bar, `bar`)
     Command(Box<dyn Fn()>),
 }
 
-/// What a binding row gets: a key (its DirectInput code) or a pad control (the game's
-/// numbering, as `pad` gets it).
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// What a binding row gets: a key (its DirectInput code), a pad's button (our number,
+/// `dinput::CONTROLS`; 15 Start) or a device's control (a wheel's, its pedals, one gilrs does
+/// not know: `wheel::learned_binding`).
+#[derive(Clone, PartialEq, Debug)]
 pub enum Bound {
     Key(u8),
     Pad(u32),
+    Device(DeviceControl),
 }
 
 impl Row {
@@ -92,6 +103,40 @@ impl Row {
             run_only: false,
             launcher_only: false,
         }
+    }
+
+    /// An axis learned by moving it: `text` shows it, `learned` takes it, `clear` removes it.
+    pub fn learn(
+        name: &'static str,
+        note: &'static str,
+        text: impl Fn() -> String + 'static,
+        learned: impl Fn(DeviceControl) + 'static,
+        clear: impl Fn() + 'static,
+    ) -> Row {
+        Row {
+            name,
+            note,
+            kind: Kind::Learn(Box::new(text), Box::new(learned), Box::new(clear)),
+            run_only: false,
+            launcher_only: false,
+        }
+    }
+
+    /// A setting in percent, 0 as "Off".
+    pub fn percent(name: &'static str, note: &'static str, s: &'static Choice) -> Row {
+        Row::choice(
+            name,
+            note,
+            move || {
+                let text = |&v: &u32| match v {
+                    0 => "Off".into(),
+                    v => format!("{v}%"),
+                };
+                let cur = s.choices.iter().position(|&v| v == s.get()).unwrap_or(0);
+                (s.choices.iter().map(text).collect(), cur)
+            },
+            move |k| s.set(s.choices[k]),
+        )
     }
 
     /// A command: Enter or a click does `run`, and the menu closes.
@@ -142,7 +187,7 @@ impl Row {
                 display::fullscreen() as usize,
             )),
             Kind::WindowSize => Some(size_choices(display)),
-            Kind::Bind(..) | Kind::Command(_) => None,
+            Kind::Bind(..) | Kind::Learn(..) | Kind::Command(_) => None,
         }
     }
 
@@ -156,7 +201,7 @@ impl Row {
                     display::remember_chosen(size);
                 }
             }
-            Kind::Bind(..) | Kind::Command(_) => {}
+            Kind::Bind(..) | Kind::Learn(..) | Kind::Command(_) => {}
         }
     }
 }
@@ -351,6 +396,58 @@ pub fn vibration(player: usize) -> Row {
     )
 }
 
+/// The game's own force feedback: how much of its steady shaking is felt
+/// (`force_feedback::ROAD_RUMBLE`).
+pub fn road_rumble() -> Row {
+    Row::percent(
+        "Road rumble",
+        "The small motor's steady shaking while driving (bumps always)",
+        &super::force_feedback::ROAD_RUMBLE,
+    )
+}
+
+/// A wheel's steering, learned by turning it (`wheel::steering`).
+pub fn wheel_steering() -> Row {
+    Row::learn(
+        "Wheel steering",
+        "Enter, then turn the wheel. X or Delete clears",
+        || wheel::steering().map_or("-".into(), |a| a.device),
+        |mut a| {
+            // a wheel's middle, wherever it was turned when learning began
+            a.rest = 0.0;
+            wheel::set_steering(Some(a));
+        },
+        || wheel::set_steering(None),
+    )
+}
+
+/// How much of the wheel's lock steers fully (`wheel::TURN`).
+pub fn wheel_turn() -> Row {
+    Row::percent(
+        "Wheel turn",
+        "How much of the wheel's turn steers fully",
+        &wheel::TURN,
+    )
+}
+
+/// A wheel's forces (`wheel_force`): the spring to its middle.
+pub fn wheel_centring() -> Row {
+    Row::percent(
+        "Wheel centring",
+        "How strongly the wheel is pulled back to its middle",
+        &wheel_force::CENTRING,
+    )
+}
+
+/// A wheel's forces (`wheel_force`): what shakes a pad shakes it.
+pub fn wheel_effects() -> Row {
+    Row::percent(
+        "Wheel effects",
+        "How strongly crashes and the road shake the wheel",
+        &wheel_force::EFFECTS,
+    )
+}
+
 /// Steam Input's second view of a PlayStation pad left out (`dinput::STEAM_INPUT`).
 pub fn steam_input() -> Row {
     Row::on_off(
@@ -394,7 +491,7 @@ const PAD_MARK: u32 = 0xe000;
 /// Our pad controls (`dinput::CONTROLS` indices in `mask`) as a binding row's text, one picture
 /// each when the game has them (`Game::pad_glyphs`), else their names; "-" for none.
 pub fn pad_names(mask: u32) -> String {
-    let names: Vec<String> = (0..super::dinput::CONTROLS.len() as u32)
+    let names: Vec<String> = (0..CELLS.len() as u32)
         .filter(|&b| mask >> b & 1 != 0)
         .filter_map(|b| char::from_u32(PAD_MARK + b).map(String::from))
         .collect();
@@ -408,10 +505,11 @@ pub fn pad_names(mask: u32) -> String {
 /// A character of a binding's text: a pad control (its `dinput::CONTROLS` index).
 fn pad_control(ch: char) -> Option<usize> {
     let k = (ch as u32).checked_sub(PAD_MARK)? as usize;
-    (k < super::dinput::CONTROLS.len()).then_some(k)
+    (k < CELLS.len()).then_some(k)
 }
 
-/// The atlas cell of each `dinput::CONTROLS` entry (`Game::pad_glyphs`).
+/// The atlas cell of each of a pad's own `dinput::CONTROLS` (`Game::pad_glyphs`; the device
+/// controls after them have no picture).
 const CELLS: [usize; 20] = [
     7, 6, 1, 0, 2, 3, 4, 5, 16, 15, 14, 8, 9, 10, 11, 17, 12, 12, 13, 13,
 ];
@@ -624,7 +722,7 @@ impl Menu {
             Kind::Choice(get, _) => get(),
             Kind::Fullscreen => (vec!["Off".into(), "On".into()], self.fullscreen as usize),
             Kind::WindowSize => size_choices(self.display),
-            Kind::Bind(..) | Kind::Command(_) => (Vec::new(), 0),
+            Kind::Bind(..) | Kind::Learn(..) | Kind::Command(_) => (Vec::new(), 0),
         }
     }
 
@@ -646,7 +744,7 @@ impl Menu {
                 Some(Action::Fullscreen(self.fullscreen))
             }
             Kind::WindowSize => Some(Action::Window(self.sizes()[i])),
-            Kind::Bind(..) | Kind::Command(_) => None,
+            Kind::Bind(..) | Kind::Learn(..) | Kind::Command(_) => None,
         }
     }
 
@@ -655,7 +753,10 @@ impl Menu {
         self.sel = k;
         match self.rows().get(k).map(|r| &r.kind) {
             None => return Err(()),
-            Some(Kind::Bind(..)) => self.capture = Some(k),
+            Some(Kind::Bind(..) | Kind::Learn(..)) => {
+                self.capture = Some(k);
+                wheel::learn_start();
+            }
             Some(Kind::Command(run)) => {
                 run();
                 self.chosen = true;
@@ -667,7 +768,9 @@ impl Menu {
     }
 
     fn unbind(&mut self) {
-        if let Some(Kind::Bind(_, _, clear)) = self.rows().get(self.sel).map(|r| &r.kind) {
+        if let Some(Kind::Bind(_, _, clear) | Kind::Learn(_, _, clear)) =
+            self.rows().get(self.sel).map(|r| &r.kind)
+        {
             clear();
         }
     }
@@ -683,10 +786,53 @@ impl Menu {
         }
     }
 
+    /// A row waits for a key, a pad's button or a control to move.
+    pub fn capturing(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    /// The row waiting is an axis' to learn.
+    fn learning(&self) -> bool {
+        let row = self.capture.and_then(|k| self.rows().get(k));
+        matches!(row.map(|r| &r.kind), Some(Kind::Learn(..)))
+    }
+
+    /// No row waits any more; the one that did.
+    fn stop_capture(&mut self) -> Option<usize> {
+        wheel::learn_stop();
+        self.capture.take()
+    }
+
+    /// While a row waits (at each pump, before the pad's presses): the control moved, if any, is
+    /// taken (`wheel`). Returns whether it was (the menu is drawn again; the presses now are not
+    /// the menu's).
+    pub fn learn(&mut self) -> bool {
+        let row = self.capture.and_then(|k| self.rows().get(k));
+        let taken = match row.map(|r| &r.kind) {
+            Some(Kind::Learn(_, learned, _)) => wheel::learned_axis().map(learned),
+            Some(Kind::Bind(_, bind, _)) => {
+                wheel::learned_binding().map(|a| bind(Bound::Device(a)))
+            }
+            _ => None,
+        };
+        if taken.is_some() {
+            self.stop_capture();
+        }
+        taken.is_some()
+    }
+
     /// A pad control pressed while open: bound when a binding waits for one, else the D-pad
     /// (`Up` `Down` `Left` `Right`), `A` (Enter), `B` (back), `X` (unbind) work the menu.
     pub fn pad(&mut self, control: u32, menu: PadMenu, out: &mut Vec<Action>) -> Result<(), ()> {
-        if let Some(k) = self.capture.take() {
+        if self.learning() {
+            // learned by moving it: its pedals may press the triggers (0, 1), another button
+            // gives up
+            if control > 1 {
+                self.stop_capture();
+            }
+            return Ok(());
+        }
+        if let Some(k) = self.stop_capture() {
             if let Some(Kind::Bind(_, bind, _)) = self.rows().get(k).map(|r| &r.kind) {
                 bind(Bound::Pad(control));
             }
@@ -720,13 +866,20 @@ impl Menu {
         self.sel = 0;
         self.top = 0;
         self.hot = None;
-        self.capture = None;
+        self.stop_capture();
     }
 
     /// Input while open (`Move` in overlay pixels); `Err(())` closes the menu. The actions are
     /// the window's to do.
     pub fn input(&mut self, i: &Input, out: &mut Vec<Action>) -> Result<(), ()> {
         let n = self.count();
+        // an axis to learn: a key or a click gives up
+        if self.learning() {
+            if matches!(i, Input::Key { down: true, .. } | Input::Button(_, true)) {
+                self.stop_capture();
+            }
+            return Ok(());
+        }
         // a binding waiting: the key goes to it, Escape or a click gives up
         if let Some(k) = self.capture {
             match *i {
@@ -736,14 +889,16 @@ impl Menu {
                     down: true,
                     ..
                 } => {
-                    self.capture = None;
+                    self.stop_capture();
                     if vk != 0x1b {
                         if let Some(Kind::Bind(_, bind, _)) = self.rows().get(k).map(|r| &r.kind) {
                             bind(Bound::Key(super::dinput::dik(vk, scan)));
                         }
                     }
                 }
-                Input::Button(_, true) => self.capture = None,
+                Input::Button(_, true) => {
+                    self.stop_capture();
+                }
                 _ => {}
             }
             return Ok(());
@@ -828,9 +983,13 @@ impl Menu {
             }
             cv.label([rr[0] + 12, rr[1], rr[2], rr[3]], r.name, pal().text, 0, scale);
             let v = value_rect(rr);
-            if let Kind::Bind(text, ..) = &r.kind {
+            if let Kind::Bind(text, ..) | Kind::Learn(text, ..) = &r.kind {
                 if self.capture == Some(k) {
-                    cv.label(v, "Press...", pal().mark, 1, scale);
+                    let wait = match &r.kind {
+                        Kind::Learn(..) => "Move it...",
+                        _ => "Press...",
+                    };
+                    cv.label(v, wait, pal().mark, 1, scale);
                 } else {
                     cv.label(v, &text(), pal().text, 1, scale);
                 }
@@ -1149,6 +1308,60 @@ mod tests {
         let controls: Vec<_> = t.chars().filter_map(pad_control).collect();
         assert_eq!(controls, [0, 3]);
         assert_eq!(pad_control('A'), None);
-        assert_eq!(CELLS.len(), super::super::dinput::CONTROLS.len());
+        // every control of a pad, none of a device
+        assert_eq!(super::super::dinput::CONTROLS[CELLS.len()], "D0");
+    }
+
+    /// A binding takes the next pad button (Start too) or key; an axis to learn waits for a
+    /// control moved: the triggers (a wheel's pedals may press them) leave it waiting, another
+    /// button or a key gives up.
+    #[test]
+    fn bindings_and_learning_wait() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let got: Rc<RefCell<Vec<Bound>>> = Rc::default();
+        let cleared = Rc::new(RefCell::new(0));
+        let (g, c) = (got.clone(), cleared.clone());
+        let rows = vec![
+            Row::bind("Fire", "", || "-".into(), move |b| g.borrow_mut().push(b), || {}),
+            Row::learn("Steering", "", || "-".into(), |_| {}, move || *c.borrow_mut() += 1),
+        ];
+        let page = Page {
+            title: "Controls",
+            rows,
+        };
+        let mut m = Menu::new(vec![page], (1920, 1080), false);
+        let mut out = Vec::new();
+        let key = |vk| Input::Key {
+            vk,
+            scan: 0,
+            down: true,
+            repeat: false,
+        };
+        // the binding: Enter, then Start
+        m.input(&key(0x0d), &mut out).unwrap();
+        assert!(m.capturing() && !m.learning());
+        m.pad(15, PadMenu::None, &mut out).unwrap();
+        assert!(!m.capturing());
+        // again: a key
+        m.input(&key(0x0d), &mut out).unwrap();
+        m.input(&key(0x41), &mut out).unwrap();
+        assert_eq!(*got.borrow(), [Bound::Pad(15), Bound::Key(0)]);
+        // the axis: the triggers wait, A gives up; a key too; X clears
+        m.input(&key(0x28), &mut out).unwrap();
+        m.input(&key(0x0d), &mut out).unwrap();
+        assert!(m.learning());
+        m.pad(0, PadMenu::None, &mut out).unwrap();
+        m.pad(1, PadMenu::None, &mut out).unwrap();
+        assert!(m.learning());
+        assert!(!m.learn(), "nothing moved");
+        m.pad(3, PadMenu::Enter, &mut out).unwrap();
+        assert!(!m.capturing());
+        m.input(&key(0x0d), &mut out).unwrap();
+        m.input(&key(0x41), &mut out).unwrap();
+        assert!(!m.capturing());
+        m.pad(4, PadMenu::Unbind, &mut out).unwrap();
+        assert_eq!(*cleared.borrow(), 1);
+        assert_eq!(got.borrow().len(), 2);
     }
 }

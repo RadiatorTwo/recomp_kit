@@ -7,7 +7,7 @@
 //! `rclick`, `mclick`, `x1click`, `x2click`), the mouse's moves at most every 50 ms
 //! (`move@x,y`), the wheel (`wheel@n`), typed characters (`text@c`, `char@hex`), the window's
 //! focus and its close button, and the first real gamepad (`pad@A*n`, `pad@LX=0.5*n`: its
-//! buttons and its sticks in steps of 0.05; a replay plays it on the scripted pad, which player 1
+//! buttons, its sticks, triggers and device controls in steps of 0.05; a replay plays it on the scripted pad, which player 1
 //! uses). Repeats of a held key are not written (the hold is).
 //!
 //! F11 marks a moment: a comment line with the time, and the picture shown is written to
@@ -19,10 +19,9 @@ use std::io::Write;
 use std::sync::Mutex;
 
 /// The pad's controls (`dinput::CONTROLS`).
-const PAD_CONTROLS: usize = 20;
+const PAD_CONTROLS: usize = super::dinput::CONTROLS.len();
 
 /// The items for the input events, in order (pure: what the file gets).
-#[derive(Default)]
 pub struct Recorder {
     /// keys and mouse buttons held: their item (without its hold) and since when
     held: Vec<(String, u64)>,
@@ -31,6 +30,17 @@ pub struct Recorder {
     moved: Option<(u64, i32, i32)>,
     /// the pad's controls as last seen, and since when (a value of 0 is not held)
     pad: [(f32, u64); PAD_CONTROLS],
+}
+
+impl Default for Recorder {
+    fn default() -> Self {
+        Recorder {
+            held: Vec::new(),
+            mouse: (0, 0),
+            moved: None,
+            pad: [(0.0, 0); PAD_CONTROLS],
+        }
+    }
 }
 
 impl Recorder {
@@ -141,7 +151,9 @@ impl Recorder {
             if *old != 0.0 {
                 let name = super::dinput::CONTROLS[k];
                 let hold = t.saturating_sub(*since).max(1);
-                out.push(if k < 16 {
+                // the triggers (0, 1) as far as they are pulled, like the axes
+                let analog = k < 2 && *old != 1.0 || k >= 16;
+                out.push(if !analog {
                     format!("{since}:pad@{name}*{hold}")
                 } else {
                     format!("{since}:pad@{name}={old}*{hold}")
@@ -321,5 +333,19 @@ mod tests {
         v[3] = 0.0;
         v[16] = 0.0;
         assert_eq!(r.pad(&v, 600), ["100:pad@A*500", "100:pad@LX=0.5*500"]);
+    }
+
+    #[test]
+    fn triggers_and_device_controls_analog() {
+        let mut r = Recorder::default();
+        let mut v = [0.0; PAD_CONTROLS];
+        v[0] = 0.4;
+        v[21] = 0.7;
+        assert!(r.pad(&v, 100).is_empty());
+        v[0] = 1.0;
+        assert_eq!(r.pad(&v, 300), ["100:pad@RT=0.4*200"]);
+        v[0] = 0.0;
+        v[21] = 0.0;
+        assert_eq!(r.pad(&v, 500), ["300:pad@RT*200", "100:pad@D1=0.7*400"]);
     }
 }
