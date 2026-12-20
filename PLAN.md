@@ -258,7 +258,9 @@ Found by comparing each port's `crates/` with the kit's history. Done: the four 
   Large, when a game needs them: Direct3D 6 / DirectDraw 4 and Miles (expendable_rust),
   `sgl_list.rs` (rust_pod_gold), shadows (motorhead_rust).
 - [ ] Kit fixes missing in ports (seen in the code, whether a game is affected is not tested):
-  - 5523515 (x87 cache at a fall into the next function): motorhead_rust, rust_pod_gold, rustcoil.
+  - 5523515 (x87 cache at a fall into the next function): done 2026-12-20 (motorhead_rust
+    2041a53 on world-scene, rust_pod_gold 1d3a249, rustcoil f564a75; tests, each game compiled
+    whole and started).
   - ec9f6bf (`without_turn` keeps a held turn): rust_pod_gold, rust_ignition, rustcoil.
   - bd2324b (key repeat folded): all but rustemonium and rustemonium2.
   - 9f9aeb5 (limiter after the mix): all but rustemonium, rustemonium2 and ultimate_race_rust.
