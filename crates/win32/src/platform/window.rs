@@ -1323,6 +1323,9 @@ impl App {
             return;
         }
         let was = self.options.is_some();
+        // drawn again only when something reached it: the present thread may be drawing the
+        // game's pictures under it all the time
+        let mut changed = false;
         let mut rest = VecDeque::new();
         let mut actions = Vec::new();
         while let Some(i) = self.input.pop_front() {
@@ -1333,6 +1336,7 @@ impl App {
                 if vk == key {
                     if down && !repeat {
                         self.toggle_options();
+                        changed = true;
                     }
                     continue;
                 }
@@ -1361,6 +1365,7 @@ impl App {
                 }
                 i => i,
             };
+            changed = true;
             if m.input(&i, &mut actions).is_err() {
                 let m = self.options.take();
                 self.left(m);
@@ -1371,10 +1376,11 @@ impl App {
             self.options_action(a);
         }
         match &self.options {
-            Some(m) => {
+            Some(m) if changed => {
                 let px = m.render(crate::game::game().options_key());
                 self.set_overlay(Some(px));
             }
+            Some(_) => {}
             None if was => self.set_overlay(None),
             None => {}
         }

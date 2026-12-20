@@ -649,6 +649,9 @@ White. Most apply to any game of that time. Add new ones here.
   was a refresh lost. `tween::Turns` counts from the turn wanted. The compositor's refresh
   times were up to half a refresh off while the game's pictures went straight to the display
   (Pandemonium): they are smoothed, not taken as they are.
+- A texture another context may be drawing is never uploaded anew: the settings menu flickered
+  over the game while the present thread drew it. Two textures in turn, the new one shown when
+  its upload is finished (`gl::Gl::overlay`).
 - The compositor's timing (DwmGetCompositionTimingInfo, NULL window) is the main display's.
   A window on another display got the main display's rate: POD's race, locked to it, ran 2x
   on a 120 Hz display beside a 60 Hz main one, 4x on 240 Hz. `window::vblank` gives it only

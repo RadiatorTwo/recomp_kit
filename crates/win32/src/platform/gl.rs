@@ -29,7 +29,13 @@ pub struct Gl {
     blit: glow::Program,
     vao: glow::VertexArray,
     frame: glow::Texture,
-    overlay: glow::Texture,
+    /// two, the one shown and the next: the present thread may be drawing the one shown with
+    /// its own context while a new one is uploaded (a texture specified anew there showed for
+    /// a moment as nothing, the game's picture without the settings menu over it)
+    overlay: [glow::Texture; 2],
+    /// which one is shown, and the size of each
+    overlay_front: usize,
+    overlay_size: [(u32, u32); 2],
     has_overlay: bool,
     video: glow::Texture,
     /// where the video is shown: x, y, width, height as parts of the 4:3 picture
@@ -201,7 +207,7 @@ impl Gl {
         let vao = unsafe { gl.create_vertex_array() }.expect("GL vertex array");
         let frame = texture(&gl, false);
         upload(&gl, frame, &vec![0; 640 * 480], 640, 480);
-        let overlay = texture(&gl, true);
+        let overlay = [texture(&gl, true), texture(&gl, true)];
         let video = texture(&gl, true);
         let staged = [(texture(&gl, true), 0, 0), (texture(&gl, true), 0, 0)];
         let copy_fbo = [
@@ -218,6 +224,8 @@ impl Gl {
             vao,
             frame,
             overlay,
+            overlay_front: 0,
+            overlay_size: [(0, 0); 2],
             has_overlay: false,
             video,
             video_size: None,
@@ -237,7 +245,7 @@ impl Gl {
     fn parts(&self) {
         *PARTS.lock().unwrap() = Some((
             self.blit,
-            self.has_overlay.then_some(self.overlay),
+            self.has_overlay.then_some(self.overlay[self.overlay_front]),
             self.video_size.map(|(vw, vh)| (self.video, vw, vh)),
         ));
     }
@@ -249,12 +257,35 @@ impl Gl {
     }
 
     pub fn overlay(&mut self, o: Option<(&[u32], u32, u32)>) {
-        self.has_overlay = o.is_some();
         if let Some((px, w, h)) = o {
-            upload(&self.gl, self.overlay, px, w, h);
-            // the present thread may draw it next, with its context
-            unsafe { self.gl.flush() };
+            let next = 1 - self.overlay_front;
+            let t = self.overlay[next];
+            if self.overlay_size[next] == (w, h) {
+                // the same storage, only its pixels anew
+                unsafe {
+                    self.gl.bind_texture(glow::TEXTURE_2D, Some(t));
+                    let bytes = std::slice::from_raw_parts(px.as_ptr() as *const u8, px.len() * 4);
+                    self.gl.tex_sub_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        0,
+                        0,
+                        w as i32,
+                        h as i32,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelUnpackData::Slice(Some(bytes)),
+                    );
+                }
+            } else {
+                upload(&self.gl, t, px, w, h);
+                self.overlay_size[next] = (w, h);
+            }
+            // complete before the present thread draws it with its context
+            unsafe { self.gl.finish() };
+            self.overlay_front = next;
         }
+        self.has_overlay = o.is_some();
         self.parts();
     }
 
@@ -281,7 +312,7 @@ impl Gl {
         Look {
             blit: self.blit,
             shown: self.shown,
-            overlay: self.has_overlay.then_some(self.overlay),
+            overlay: self.has_overlay.then_some(self.overlay[self.overlay_front]),
             video: self.video_size.map(|(vw, vh)| (self.video, vw, vh)),
             size: (w, h),
             stats: self.settings && super::stats::on(),
