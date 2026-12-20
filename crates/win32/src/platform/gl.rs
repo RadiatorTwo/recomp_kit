@@ -806,7 +806,9 @@ impl Shared {
             }
         }
         let _ = surface.swap_buffers(&self.context);
-        if vsync != 0 && super::frame_limit::display_pace() {
+        let wait = SWAP_WAIT.load(std::sync::atomic::Ordering::Relaxed)
+            || super::frame_limit::display_pace();
+        if vsync != 0 && wait {
             // each swap waits for its refresh: nothing queued ahead of the screen, and the
             // swaps' ends give the refreshes of the window's display (`swap_grid`)
             unsafe { self.gl.finish() };
@@ -841,57 +843,114 @@ struct Grid {
     locked: bool,
 }
 
-static GRID: std::sync::Mutex<Option<Grid>> = std::sync::Mutex::new(None);
-
 /// Swaps on the grid (less those off it) before it is used.
 const GRID_GOOD: u32 = 30;
 
-/// A swap (vsync, waited for) ended at `t`: the grid moves a little towards it. A swap off the
-/// grid (one that did not wait: a window the driver does not sync, a hitch) counts against it.
-fn note_swap(t: std::time::Instant) {
-    let Some(hz) = super::window::refresh_hz() else {
-        *GRID.lock().unwrap() = None;
-        return;
-    };
-    let nominal = 1.0 / hz;
-    let mut g = GRID.lock().unwrap();
-    if let Some(gr) = g
-        .as_mut()
-        .filter(|gr| (gr.every / nominal - 1.0).abs() < 0.03)
-    {
-        let x = t.saturating_duration_since(gr.at).as_secs_f64() / gr.every;
-        let (k, r) = (x.round(), x - x.round());
-        if k >= 1.0 && r.abs() < 0.25 {
-            // the refresh it fell on, a fifth of the way towards it; the period a little
-            gr.at += std::time::Duration::from_secs_f64((k + 0.2 * r) * gr.every);
-            gr.every += 0.02 * r * gr.every / k;
-            gr.good = (gr.good + 1).min(4 * GRID_GOOD);
-            gr.locked |= gr.good >= GRID_GOOD;
-            return;
+/// The swaps with vsync that were waited for, and the grid they fall on.
+struct Swaps {
+    grid: Option<Grid>,
+    /// when the last one ended
+    last: Option<std::time::Instant>,
+    /// swaps since the last one on a locked grid
+    off: u32,
+}
+
+static SWAPS: std::sync::Mutex<Swaps> = std::sync::Mutex::new(Swaps {
+    grid: None,
+    last: None,
+    off: 0,
+});
+
+impl Swaps {
+    /// A swap ended at `t` on a display with `nominal` seconds a refresh: the grid moves a little
+    /// towards it. A swap off the grid (one that did not wait: a window the driver does not sync,
+    /// a hitch) counts against it.
+    fn note(&mut self, t: std::time::Instant, nominal: f64) {
+        self.last = Some(t);
+        self.off = self.off.saturating_add(1);
+        if let Some(gr) = self
+            .grid
+            .as_mut()
+            .filter(|gr| (gr.every / nominal - 1.0).abs() < 0.03)
+        {
+            let x = t.saturating_duration_since(gr.at).as_secs_f64() / gr.every;
+            let (k, r) = (x.round(), x - x.round());
+            if k >= 1.0 && r.abs() < 0.25 {
+                // the refresh it fell on, a fifth of the way towards it; the period a little
+                gr.at += std::time::Duration::from_secs_f64((k + 0.2 * r) * gr.every);
+                gr.every += 0.02 * r * gr.every / k;
+                gr.good = (gr.good + 1).min(4 * GRID_GOOD);
+                gr.locked |= gr.good >= GRID_GOOD;
+                if gr.locked {
+                    self.off = 0;
+                }
+                return;
+            }
+            // (in a race at times a third of them end early, the swap not waiting: the grid stays
+            // while most fall on it)
+            gr.good = gr.good.saturating_sub(1);
+            if gr.good > 0 {
+                return;
+            }
         }
-        // (in a race at times a third of them end early, the swap not waiting: the grid stays
-        // while most fall on it)
-        gr.good = gr.good.saturating_sub(1);
-        if gr.good > 0 {
-            return;
+        self.grid = Some(Grid {
+            at: t,
+            every: nominal,
+            good: 0,
+            locked: false,
+        });
+    }
+
+    /// Many swaps up to now (`now`) and none on a grid.
+    fn free(&self, now: std::time::Instant) -> bool {
+        self.off >= 4 * GRID_GOOD
+            && self.last.is_some_and(|t| {
+                now.saturating_duration_since(t) < std::time::Duration::from_millis(200)
+            })
+    }
+}
+
+/// A swap (vsync, waited for) ended at `t`.
+fn note_swap(t: std::time::Instant) {
+    let hz = super::window::refresh_hz();
+    let mut s = SWAPS.lock().unwrap();
+    match hz {
+        Some(hz) => s.note(t, 1.0 / hz),
+        None => {
+            s.grid = None;
+            s.off = 0;
         }
     }
-    *g = Some(Grid {
-        at: t,
-        every: nominal,
-        good: 0,
-        locked: false,
-    });
 }
 
 /// The refreshes of the window's display from the swaps' ends (`note_swap`): one of them and
 /// the time between two, as `window::vblank` gives the compositor's. None until enough swaps
 /// fell on the grid, or when they stopped (no vsync, nothing shown for a while).
 pub fn swap_grid() -> Option<(std::time::Instant, std::time::Duration)> {
-    let g = GRID.lock().unwrap();
-    let gr = g.as_ref()?;
+    let s = SWAPS.lock().unwrap();
+    let gr = s.grid.as_ref()?;
     (gr.locked && gr.at.elapsed() < std::time::Duration::from_millis(200))
         .then(|| (gr.at, std::time::Duration::from_secs_f64(gr.every)))
+}
+
+/// The display shows each picture when it comes (variable refresh: G-Sync, FreeSync): with vsync
+/// the swaps keep to no grid of refreshes. A pace on a grid then put pictures 1, 1.5, 2 or 2.5
+/// refreshes apart (Ignition, 480 Hz: worse than no vsync); the clock alone paces them
+/// (`frame_limit::period`). Only in fullscreen: in a window the swap does not wait for the
+/// refresh at all, and the compositor shows the pictures at its own.
+pub fn refresh_free() -> bool {
+    SWAPS.lock().unwrap().free(std::time::Instant::now()) && super::window::fills_display()
+}
+
+/// The present thread waits for each swap (`set_swap_wait`).
+static SWAP_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// With vsync the present thread waits until each swap is done, whatever the setting Display
+/// pace: the game, waiting for the present thread, then runs at the display's refresh, without
+/// pictures queued in the driver ahead of the screen (a logic frame each refresh,
+/// `frame_limit::pace_locked`).
+pub fn set_swap_wait(on: bool) {
+    SWAP_WAIT.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Vsync: the picture changes only at the display's refresh (no tearing in fullscreen; in a
@@ -911,4 +970,57 @@ pub fn set_vsync(on: bool) {
 /// late now and then (Recoil's moving tank lagged and jumped), so let the swap pace instead.
 pub fn set_swap_interval(n: u32) {
     VSYNC.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    const HZ: f64 = 480.0;
+
+    /// `n` pictures at `fps` from `start`; on a fixed refresh each is shown at the next one.
+    fn swaps(s: &mut Swaps, start: Instant, n: u32, fps: f64, fixed: bool) -> Instant {
+        let mut t = start;
+        for k in 1..=n {
+            let mut at = k as f64 / fps;
+            if fixed {
+                at = (at * HZ).ceil() / HZ;
+            }
+            t = start + Duration::from_secs_f64(at);
+            s.note(t, 1.0 / HZ);
+        }
+        t
+    }
+
+    fn none() -> Swaps {
+        Swaps {
+            grid: None,
+            last: None,
+            off: 0,
+        }
+    }
+
+    #[test]
+    fn fixed_refresh_is_a_grid() {
+        for fps in [60.0, 144.0, 240.0, 480.0] {
+            let mut s = none();
+            let t = swaps(&mut s, Instant::now(), 600, fps, true);
+            assert!(!s.free(t), "{fps}");
+            assert!(s.grid.as_ref().unwrap().locked, "{fps}");
+        }
+    }
+
+    #[test]
+    fn variable_refresh_is_noticed() {
+        let mut s = none();
+        let t = swaps(&mut s, Instant::now(), 100, 144.0, false);
+        assert!(!s.free(t), "too few swaps to tell");
+        let t = swaps(&mut s, t, 100, 144.0, false);
+        assert!(s.free(t));
+        assert!(!s.free(t + Duration::from_secs(1)), "nothing shown since");
+        // the display's refresh fixed again
+        let t = swaps(&mut s, t, 600, 144.0, true);
+        assert!(!s.free(t));
+    }
 }

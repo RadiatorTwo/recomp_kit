@@ -1183,7 +1183,7 @@ pub fn vblank() -> Option<(std::time::Instant, Duration)> {
     // the compositor's refreshes are the main display's: only for a window on it, and only
     // when its rate is the display's (a window on another display got the main display's
     // rate: a race locked to it ran 2x on 120 Hz beside a 60 Hz main display)
-    let (hz, main) = display();
+    let Display { hz, main, .. } = display();
     if !main || hz.is_none_or(|hz| (period.as_secs_f64() * hz - 1.0).abs() > 0.02) {
         return None;
     }
@@ -1206,45 +1206,62 @@ pub fn vblank() -> Option<(std::time::Instant, Duration)> {
 /// changes when the window moves to another display). None when unknown, or when not yet
 /// looked up on the window's thread (other threads get the last value; `pump` looks it up).
 pub fn refresh_hz() -> Option<f64> {
-    display().0
+    display().hz
 }
 
-/// The window's display: its refresh rate (`refresh_hz`) and whether it is the main display.
-fn display() -> (Option<f64>, bool) {
-    type Seen = (std::time::Instant, Option<f64>, bool);
-    static LAST: Mutex<Option<Seen>> = Mutex::new(None);
+/// Is the window fullscreen on its display? As `refresh_hz` from any thread, up to 2 s old.
+pub fn fills_display() -> bool {
+    display().full
+}
+
+/// What is known of the window and its display (`display`).
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Display {
+    /// the display's refresh rate (`refresh_hz`)
+    hz: Option<f64>,
+    /// it is the main display
+    main: bool,
+    /// the window is fullscreen on it
+    full: bool,
+}
+
+/// The window's display, looked up again every 2 s (`refresh_hz`).
+fn display() -> Display {
+    static LAST: Mutex<Option<(std::time::Instant, Display)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap();
-    if let Some((at, hz, main)) = *last {
+    if let Some((at, seen)) = *last {
         if at.elapsed() < Duration::from_secs(2) || !on_main() {
-            return (hz, main);
+            return seen;
         }
     } else if !on_main() {
-        return (None, false);
+        return Display::default();
     }
     let looked = try_with_host(|h| {
         let Some(w) = h.app.window.as_ref() else {
-            return (None, false);
+            return (None, false, false);
         };
         let m = w.current_monitor();
         let main = m.is_some() && m == w.primary_monitor();
-        (m.and_then(|m| m.refresh_rate_millihertz()), main)
+        let full = w.fullscreen().is_some();
+        (m.and_then(|m| m.refresh_rate_millihertz()), main, full)
     });
     // the host busy (asked from inside a menu): the last value
-    let Some((hz, main)) = looked else {
-        return last.map_or((None, false), |(_, hz, main)| (hz, main));
+    let Some((hz, main, full)) = looked else {
+        return last.map_or(Display::default(), |(_, seen)| seen);
     };
     let hz = hz
         .filter(|&mhz| mhz >= 20_000)
         .map(|mhz| mhz as f64 / 1000.0);
-    if last.is_none_or(|(_, old, was)| old != hz || was != main) {
+    if last.is_none_or(|(_, old)| old.hz != hz || old.main != main) {
         log!(
             "display: refresh rate {}{}",
             hz.map_or("unknown".into(), |hz| format!("{hz:.3} Hz")),
             if main { "" } else { ", not the main display" }
         );
     }
-    *last = Some((std::time::Instant::now(), hz, main));
-    (hz, main)
+    let seen = Display { hz, main, full };
+    *last = Some((std::time::Instant::now(), seen));
+    seen
 }
 
 /// Is the window fullscreen?

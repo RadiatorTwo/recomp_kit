@@ -557,6 +557,12 @@ refresh rate or above (or unlimited), draw pictures right after each other and l
 the pacing. Otherwise your own clock next to the screen's misses refreshes (only visible in
 CapFrameX).
 
+Logic at a fixed 60 Hz on a 60 Hz display (a 59.94 Hz TV): no pictures between, a logic frame
+each refresh. While `frame_limit::locked(60.0)`, call `LogicClock::step` instead of
+`LogicClock::frame`, draw the newest frame as it is (no `alpha`) and call
+`frame_limit::pace_locked` at the swap. Displays with a variable refresh (G-Sync, FreeSync) are
+noticed in fullscreen (`gl::refresh_free`) and paced by the clock alone in `frame_limit::pace`.
+
 ## 8f. The port's own settings menu
 
 `platform::options`: a menu of the port over the game (an overlay in the style of the dialogs),

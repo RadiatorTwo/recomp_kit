@@ -98,11 +98,18 @@ fn period_on(limit: Duration, shortest: Duration, every: Duration) -> Duration {
 
 /// The time between two pictures as `pace` keeps it (zero: unlimited), and the display's
 /// refreshes it keeps to, if known: the window's display's, the compositor's (only for the main
-/// display) or as the swaps show them.
+/// display) or as the swaps show them. None on a display with a variable refresh.
 pub fn period(shortest: Duration) -> (Duration, Option<(Instant, Duration)>) {
     let limit = min_period();
     if !vsync() {
         return (limit.max(shortest), None);
+    }
+    if super::gl::refresh_free() {
+        // a display with a variable refresh shows each picture at its swap: no grid, at most one
+        // picture a refresh
+        let every = super::window::refresh_hz()
+            .map_or(Duration::ZERO, |hz| Duration::from_secs_f64(1.0 / hz));
+        return (limit.max(shortest).max(every), None);
     }
     let refresh =
         super::window::vblank().or_else(|| display_pace().then(super::gl::swap_grid).flatten());
@@ -121,14 +128,49 @@ pub fn period(shortest: Duration) -> (Duration, Option<(Instant, Duration)>) {
 /// `shortest` after the last (a game whose time step has a smallest unit: POD's whole
 /// milliseconds).
 pub fn pace(pacer: &Pacer, shortest: Duration) {
+    super::gl::set_swap_wait(false);
     super::gl::set_vsync(vsync());
     let (period, refresh) = period(shortest);
     pacer.pace_on(period, refresh);
 }
 
+/// Whether a logic of `fps` frames a second runs a frame each refresh of the display instead of
+/// by the clock, no pictures between: vsync on a display of about that rate (2.5 %; a 59.94 Hz
+/// display may say 59). 60 Hz logic by our clock beside a 59.94 Hz TV's showed a picture now
+/// twice, now not at all. The game runs as fast as the display (59.94 Hz: 0.1 % slower).
+///
+/// While true: `LogicClock::step` in place of `LogicClock::frame`, each picture the newest frame
+/// as it is (no `alpha`), `pace_locked` at the buffer swap in place of `pace`.
+pub fn locked(fps: f64) -> bool {
+    vsync() && super::window::refresh_hz().is_some_and(|hz| near(hz, fps))
+}
+
+fn near(hz: f64, fps: f64) -> bool {
+    (hz / fps - 1.0).abs() <= 0.025
+}
+
+/// At a buffer swap while `locked`: the swap paces. The clock only holds the game back (2 %
+/// above the display's rate) if the driver ignores vsync.
+pub fn pace_locked(pacer: &Pacer) {
+    super::gl::set_swap_wait(true);
+    super::gl::set_vsync(true);
+    let hz = super::window::refresh_hz().unwrap_or(60.0);
+    pacer.pace(Duration::from_secs_f64(1.0 / (hz * 1.02)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn displays_near_the_logic() {
+        for hz in [59.0, 59.94, 60.0, 61.0] {
+            assert!(near(hz, 60.0), "{hz}");
+        }
+        for hz in [50.0, 75.0, 120.0] {
+            assert!(!near(hz, 60.0), "{hz}");
+        }
+    }
 
     #[test]
     fn limit_on_a_display() {

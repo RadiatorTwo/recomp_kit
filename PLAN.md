@@ -211,6 +211,48 @@
 
 ## Next
 
+### Backports between the ports and the kit (state 2026-12-20, go on here)
+
+Found by comparing each port's `crates/` with the kit's history. Done: the four of 2026-12-20
+(above, b69077f..6b9c38e).
+
+- [ ] By hand: the settings menu over a running game (no flicker), a real gamepad (dead zone
+  0 and 10%, the D-pad, plugging in and out).
+- [x] From rustemonium 8cd7ee0 (2026-12-20): single `movs`/`stos` without rep inline (`lift.rs`
+  `move_one`, `tests/string.rs`), texture lookups by a plain hash and once a primitive
+  (`glide.rs` `AddrHasher`), `rt_lookup` without a search for imports (`Dispatch::far`), the
+  write watch without a reset (`rt.rs` `written_so_far`, `watch_again`, `tests/write_watch.rs`),
+  used by `tween::Statics`. Checked with fcop_plain (menu, first mission). The gain is not
+  measured in the kit: fcop_plain runs at its own 37 fps and does not use `Statics`.
+- [x] From rust_ignition 19890ee (2026-12-20): displays with variable refresh noticed
+  (`gl::refresh_free`, in the kit only in fullscreen) and paced by the clock alone
+  (`frame_limit::period`). Its `Pacer` was not taken: `tween::Turns` keeps the average rate and
+  smooths the refreshes. Only unit tests so far.
+- [x] From motorhead_rust a43d25e (2026-12-20): a logic frame each refresh on a display of the
+  logic's rate (`frame_limit::locked`, `pace_locked`, `LogicClock::step`, `gl::set_swap_wait`).
+  Only unit tests so far, also not checked on a real 60 Hz display in the port.
+- [ ] To check in a game that uses `frame_limit`: a G-Sync/FreeSync display in fullscreen; a 60 Hz
+  display with the logic locked; and rust_ignition's turns just after a refresh (an eighth)
+  against the kit's halfway between two, with a picture log (Ignition at 240 Hz: a quarter of
+  the pictures a refresh early or late with halfway, before the refreshes were smoothed).
+- [ ] Into the kit, next: motorhead_rust's force feedback effects and wheels (`dinput.rs`,
+  `wheel_force.rs`, ~1100 lines; `dinput.rs` differs from the kit's by now).
+- [ ] Into the kit, later: slider rows and mouse speed (expendable_rust), tabs in several lines
+  and stick directions as bindings (rust_pod_gold), relative mouse motion in recordings
+  (rustcoil), checkpoints in recordings (rust_ignition), `glide::set_columns` (ultimate_race_rust).
+  Large, when a game needs them: Direct3D 6 / DirectDraw 4 and Miles (expendable_rust),
+  `sgl_list.rs` (rust_pod_gold), shadows (motorhead_rust).
+- [ ] Kit fixes missing in ports (seen in the code, whether a game is affected is not tested):
+  - 5523515 (x87 cache at a fall into the next function): motorhead_rust, rust_pod_gold, rustcoil.
+  - ec9f6bf (`without_turn` keeps a held turn): rust_pod_gold, rust_ignition, rustcoil.
+  - bd2324b (key repeat folded): all but rustemonium and rustemonium2.
+  - 9f9aeb5 (limiter after the mix): all but rustemonium, rustemonium2 and ultimate_race_rust.
+  - 7b37983 (sound without gaps): expendable_rust, motorhead_rust, rustcoil.
+- [ ] fcop_plain: four functions are not compiled (0x45b6db, 0x45b7cc, 0x45dab0, 0x45dac1:
+  "uses value arg from non-dominating block"), older than these changes; the first mission runs.
+
+### Other
+
 0. Move the permanent switches (window size, renderer, present thread, filter, MSAA) into the
    settings menu; they are command-line arguments now (from rust_drive_4, 2026-12-06), not
    environment variables any more.

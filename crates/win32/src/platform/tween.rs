@@ -119,6 +119,17 @@ impl LogicClock {
         (*n, Duration::from_nanos(self.frame_ns * *n))
     }
 
+    /// A logic frame paced by the display instead (one each refresh, `frame_limit::locked`;
+    /// `frame` not called): counted, and due now. Returns as `frame` does.
+    pub fn step(&self) -> (u64, Duration) {
+        let mut s = self.state.lock().unwrap();
+        let n = s.map_or(0, |(_, n)| n + 1);
+        let since = Duration::from_nanos(self.frame_ns * n);
+        let now = Instant::now();
+        *s = Some((now.checked_sub(since).unwrap_or(now), n));
+        (n, since)
+    }
+
     /// The fraction (in 1/256) of the way from the last logic frame's places to the newest
     /// at which a picture shown at `shown` is: a frame behind. None outside the loop.
     pub fn alpha(&self, shown: Instant) -> Option<u32> {
@@ -648,6 +659,17 @@ mod tests {
                 at
             })
             .collect()
+    }
+
+    #[test]
+    fn steps_count_the_frames() {
+        let c = LogicClock::new(60);
+        for k in 0..5 {
+            let (n, since) = c.step();
+            assert_eq!((n, since), (k, c.frame_time() * k as u32));
+        }
+        // due now, whatever the steps took
+        assert!(c.newest().unwrap().0.elapsed() < Duration::from_millis(5));
     }
 
     #[test]

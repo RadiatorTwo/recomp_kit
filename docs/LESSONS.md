@@ -665,6 +665,12 @@ White. Most apply to any game of that time. Add new ones here.
   a second display: in menus 99% of the ends within a tenth of a refresh of the grid, in a
   race ~70% (the rest up to 1.7 ms early, the swap not waiting); the grid stays while most
   fall on it, those off it do not move it.
+- A display with a variable refresh (G-Sync, FreeSync) shows a picture when it comes: with vsync
+  the swaps fall on no grid, and a pace on one put Ignition's pictures 1, 1.5, 2 or 2.5
+  refreshes apart on 480 Hz. `gl::refresh_free`: 120 swaps without a grid in fullscreen, then
+  the clock alone. Not in a window: there the swap does not wait for the refresh on any display.
+- Logic at 60 Hz by our clock on a 59.94 Hz TV: a picture now twice, now not at all. A logic
+  frame each refresh instead (`frame_limit::locked`, Motorhead's issue #14).
 - With vsync the driver may queue several swaps ahead of the screen: a menu highlight drawn in
   2D followed the mouse that many refreshes late (Future Cop issue #57). 2D frames (menus,
   videos) shown with vsync end with glFinish (`gl::Gl::draw`); 3D pictures are paced by the
