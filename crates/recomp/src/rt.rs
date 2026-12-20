@@ -160,18 +160,41 @@ impl Memory {
         base
     }
 
-    /// The pages (guest addresses) written in [lo, hi) since the last call, None where the
+    /// The pages (guest addresses) written in [lo, hi) since the watch started, None where the
     /// system does not tell (not Windows). The watch starts again.
     pub fn written(&self, lo: u32, hi: u32) -> Option<Vec<u32>> {
+        const WRITE_WATCH_FLAG_RESET: u32 = 1;
+        self.watched(lo, hi, WRITE_WATCH_FLAG_RESET)
+    }
+
+    /// As `written`, the watch going on: the first write to a page after the watch starts is a
+    /// page fault, none when the pages told are written again before it does (`watch_again`).
+    pub fn written_so_far(&self, lo: u32, hi: u32) -> Option<Vec<u32>> {
+        self.watched(lo, hi, 0)
+    }
+
+    /// The watch over [lo, hi) starts again.
+    pub fn watch_again(&self, lo: u32, hi: u32) {
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::System::Memory::ResetWriteWatch(
+                self.base.add(lo as usize) as _,
+                (hi - lo) as usize,
+            );
+        }
+        #[cfg(not(windows))]
+        let _ = (lo, hi);
+    }
+
+    fn watched(&self, lo: u32, hi: u32, flags: u32) -> Option<Vec<u32>> {
         #[cfg(windows)]
         unsafe {
             use windows_sys::Win32::System::Memory::GetWriteWatch;
-            const WRITE_WATCH_FLAG_RESET: u32 = 1;
             let n = ((hi - lo) as usize).div_ceil(0x1000);
             let mut pages = vec![std::ptr::null_mut(); n];
             let (mut count, mut gran) = (n, 0u32);
             let r = GetWriteWatch(
-                WRITE_WATCH_FLAG_RESET,
+                flags,
                 self.base.add(lo as usize) as _,
                 (hi - lo) as usize,
                 pages.as_mut_ptr(),
@@ -190,7 +213,7 @@ impl Memory {
         }
         #[cfg(not(windows))]
         {
-            let _ = (lo, hi);
+            let _ = (lo, hi, flags);
             None
         }
     }
@@ -240,6 +263,8 @@ pub struct Dispatch {
     /// the same by address - `dense_base` (0: none): a lookup is one load
     pub dense: Vec<usize>,
     pub dense_base: u32,
+    /// `table`'s first function beyond `dense` (a DLL's)
+    pub far: usize,
     pub foreign_stub: usize,
     pub enter: extern "C" fn(*mut Cpu, *const u8),
     /// hooked functions (sorted): the host function and the recompiled original
@@ -287,14 +312,16 @@ pub extern "C" fn rt_lookup(cpu: *mut Cpu, addr: u32) -> *const u8 {
         }
     }
     // the imports' thunks (Glide's 1.2 million calls a second come through pointers) lie
-    // above every function
-    let found = if d.table.last().is_some_and(|l| addr > l.0) {
+    // between the EXE's functions and a DLL's, or above them all: no search
+    let far = &d.table[d.far..];
+    let found = if far.first().is_none_or(|f| addr < f.0) || far.last().is_some_and(|l| addr > l.0)
+    {
         Err(0)
     } else {
-        d.table.binary_search_by_key(&addr, |e| e.0)
+        far.binary_search_by_key(&addr, |e| e.0)
     };
     match found {
-        Ok(k) => d.table[k].1 as *const u8,
+        Ok(k) => far[k].1 as *const u8,
         Err(_) => {
             unsafe { (*cpu).foreign = addr };
             d.foreign_stub as *const u8

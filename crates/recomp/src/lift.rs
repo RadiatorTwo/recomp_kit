@@ -971,7 +971,37 @@ impl<'a, 'f> Lifter<'a, 'f> {
         self.b.ins().return_(&[]);
     }
 
-    /// Run a host helper on the synced state.
+    /// movs (`copy`) or stos of one `size`-byte element, forwards or backwards (DF): a compiler's
+    /// copy of a small structure is a row of them (Pandemonium: each a call to `rt_string`, 3 %
+    /// of the game thread).
+    fn move_one(&mut self, copy: bool, size: u32) {
+        let df = self
+            .b
+            .ins()
+            .load(I8, mf(), self.cpu, offset_of!(Cpu, df) as i32);
+        let df = self.b.ins().uextend(I32, df);
+        let back = self.b.ins().imul_imm_s(df, -2 * size as i64);
+        let step = self.b.ins().iadd_imm_s(back, size as i64);
+        let di = self.reg(7);
+        let v = if copy {
+            let si = self.reg(6);
+            let v = self.load(si, size);
+            let si = self.b.ins().iadd(si, step);
+            self.set_reg(6, si);
+            v
+        } else {
+            let a = self.reg(0);
+            if size == 4 {
+                a
+            } else {
+                self.b.ins().ireduce(ty(size), a)
+            }
+        };
+        self.store(di, v);
+        let di = self.b.ins().iadd(di, step);
+        self.set_reg(7, di);
+    }
+
     /// rep movs (`copy`) or rep stos of `size`-byte elements as a loop in the code, element by
     /// element as the CPU does (a copy onto a later part of its own source repeats a pattern).
     /// The game's memcpy and memset: ~22 million mostly short ones in two minutes of Recoil,
@@ -1021,6 +1051,7 @@ impl<'a, 'f> Lifter<'a, 'f> {
         self.b.switch_to_block(done);
     }
 
+    /// Run a host helper on the synced state.
     fn helper(&mut self, f: FuncRef, extra: Option<i64>) {
         self.store_state();
         match extra {
@@ -1878,6 +1909,8 @@ impl<'a, 'f> Lifter<'a, 'f> {
                 let op = kind | size << 4 | rep << 8;
                 if rep == 1 && kind <= 1 {
                     self.rep_move(kind == 0, size as u32, op);
+                } else if rep == 0 && kind <= 1 {
+                    self.move_one(kind == 0, size as u32);
                 } else {
                     self.helper(self.refs.string, Some(op));
                 }

@@ -10,10 +10,13 @@ use iced_x86::IcedError;
 use iced_x86::code_asm::*;
 use recomp::rt::{ECX, EDI, ESI};
 
-/// (src, dst, count, value, backward): one rep instruction of each kind and size, picked by
-/// the snippet's index; esi, edi, ecx left as the instruction leaves them.
+/// (src, dst, count, value, backward): one rep instruction of each kind and size, or the instruction
+/// alone, picked by the snippet's index; esi, edi, ecx left as the instruction leaves them.
 fn op(kind: usize) -> Snippet {
-    const OPS: [Snippet; 6] = [movsb_, movsw_, movsd_, stosb_, stosw_, stosd_];
+    const OPS: [Snippet; 12] = [
+        movsb_, movsw_, movsd_, stosb_, stosw_, stosd_, // with rep
+        movsb_1, movsw_1, movsd_1, stosb_1, stosw_1, stosd_1, // one element
+    ];
     OPS[kind]
 }
 
@@ -47,6 +50,23 @@ snippet!(stosb_, stosb);
 snippet!(stosw_, stosw);
 snippet!(stosd_, stosd);
 
+macro_rules! single {
+    ($name:ident, $ins:ident) => {
+        fn $name(a: &mut CodeAssembler) -> Result<(), IcedError> {
+            args(a)?;
+            a.$ins()?;
+            a.cld()?;
+            a.ret()
+        }
+    };
+}
+single!(movsb_1, movsb);
+single!(movsw_1, movsw);
+single!(movsd_1, movsd);
+single!(stosb_1, stosb);
+single!(stosw_1, stosw);
+single!(stosd_1, stosd);
+
 /// What the instruction does, element by element: the memory and esi, edi after it.
 fn reference(
     mem: &mut [u8],
@@ -72,13 +92,14 @@ fn reference(
 
 #[test]
 fn rep_movs_stos() {
-    let snippets: Vec<(&str, Snippet)> = (0..6).map(|k| ("op", op(k))).collect();
+    let snippets: Vec<(&str, Snippet)> = (0..12).map(|k| ("op", op(k))).collect();
     let g = Guest::new(&snippets);
     let m = &g.mem;
     let mut rng = Rng(0x5eed_0f57_1234_abcd);
     const LEN: u32 = 2048;
     for n in 0..3000 {
-        let kind = (rng.next() % 6) as usize;
+        let ins = (rng.next() % 12) as usize;
+        let (kind, rep) = (ins % 6, ins < 6);
         let size = [1u32, 2, 4][kind % 3];
         let back = rng.next() % 4 == 0;
         let count = (rng.next() % 64) as u32;
@@ -100,17 +121,18 @@ fn rep_movs_stos() {
         }
         m.slice(SCRATCH, LEN as usize).copy_from_slice(&before);
         let c = g.call(
-            kind,
+            ins,
             &[SCRATCH + src, SCRATCH + dst, count, value, back as u32],
         );
         let mut want = before.clone();
-        let (ws, wd) = reference(&mut want, kind, (src, dst, count, value, back));
+        let moved = if rep { count } else { 1 };
+        let (ws, wd) = reference(&mut want, kind, (src, dst, moved, value, back));
         let got = m.slice(SCRATCH, LEN as usize).to_vec();
         assert!(
             got == want,
             "case {n}: kind {kind} back {back} count {count} src {src} dst {dst}: memory"
         );
-        assert_eq!(c.r[ECX], 0, "case {n}: ecx");
+        assert_eq!(c.r[ECX], if rep { 0 } else { count }, "case {n}: ecx");
         assert_eq!(c.r[EDI], SCRATCH.wrapping_add(wd), "case {n}: edi");
         if kind < 3 {
             assert_eq!(c.r[ESI], SCRATCH.wrapping_add(ws), "case {n}: esi");

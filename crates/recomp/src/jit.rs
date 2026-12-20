@@ -405,10 +405,12 @@ pub fn compile_cached(
     // in the order of `originals`: the stubs' indices
     assert_eq!(hooks.len(), originals.len(), "a function hooked twice");
     let (dense, dense_base) = Dispatch::dense(&table);
+    let far = table.partition_point(|e| ((e.0 - dense_base) as usize) < dense.len());
     let _ = DISPATCH.set(Dispatch {
         table,
         dense,
         dense_base,
+        far,
         foreign_stub,
         enter,
         hooks,

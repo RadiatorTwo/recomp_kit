@@ -467,7 +467,9 @@ impl Statics {
             let at = (a - lo) as usize;
             saved[at..at + (b - a) as usize].copy_from_slice(m.slice(a, (b - a) as usize));
         }
-        match m.written(lo, hi) {
+        // (the watch starts after the putting back, which writes too: started before it, every
+        // page put back was a page fault)
+        match m.written_so_far(lo, hi) {
             Some(pages) => {
                 for p in pages {
                     let (a, b) = (p.max(lo), (p + 0x1000).min(hi));
@@ -475,8 +477,7 @@ impl Statics {
                     m.slice(a, (b - a) as usize)
                         .copy_from_slice(&saved[at..at + (b - a) as usize]);
                 }
-                // putting back writes too: the watch starts after it
-                let _ = m.written(lo, hi);
+                m.watch_again(lo, hi);
             }
             None => m.slice(lo, saved.len()).copy_from_slice(&saved),
         }

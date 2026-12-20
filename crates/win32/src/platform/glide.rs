@@ -24,7 +24,7 @@ use super::gl::{compile, texture};
 use super::{arg, log, mem, thunk, thunk_not_implemented};
 use glow::HasContext;
 use recomp::rt::{Cpu, EDX};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -189,6 +189,29 @@ struct Texture {
     average: Option<[f32; 3]>,
 }
 
+/// The textures by TMU address: looked up at every primitive drawn (a tree of 2000 and std's
+/// hash each cost several percent of a game thread).
+type Textures = HashMap<u32, Texture, std::hash::BuildHasherDefault<AddrHasher>>;
+
+#[derive(Default)]
+struct AddrHasher(u64);
+
+impl std::hash::Hasher for AddrHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u32(b as u32);
+        }
+    }
+    fn write_u32(&mut self, v: u32) {
+        // (the table takes its place from the low bits and a tag from the top ones)
+        let h = (self.0 ^ v as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = h ^ h >> 32;
+    }
+}
+
 /// Layers of the texture array at first: TMU memory holds 64 textures of 256x256 at 8 bits.
 /// Small textures fit many more (Recoil downloads 621 at a mission's start): the array then
 /// grows (`grow`), up to `MAX_LAYERS` or the driver's limit.
@@ -318,7 +341,7 @@ struct Glide {
     /// the anisotropy set on the arrays, and the most the driver takes
     aniso: f32,
     aniso_max: f32,
-    textures: BTreeMap<u32, Texture>,
+    textures: Textures,
     downloads: u64,
     /// the texture palette (grTexDownloadTable, 0RGB) and a hash of it (`palette_hash`):
     /// textures of a palette format are converted again when drawn with another palette than
@@ -397,7 +420,7 @@ static GLIDE: Mutex<Option<Glide>> = Mutex::new(None);
 /// grSstWinClose and grSstWinOpen; POD downloads its cars' textures, opens the screen again
 /// and draws with them (the cars were white).
 struct Tmu {
-    textures: BTreeMap<u32, Texture>,
+    textures: Textures,
     downloads: u64,
     palette: Vec<u32>,
     palette_stamp: u64,
@@ -907,7 +930,9 @@ fn mask_storage(gl: &glow::Context, t: glow::Texture, (w, h): (u32, u32)) {
 
 /// The TMU addresses of the textures downloaded (`savestate`'s fingerprint).
 pub fn texture_addresses() -> Vec<u32> {
-    with(|g, _| g.textures.keys().copied().collect()).unwrap_or_default()
+    let mut a: Vec<u32> = with(|g, _| g.textures.keys().copied().collect()).unwrap_or_default();
+    a.sort_unstable();
+    a
 }
 
 /// The aspect drawn for a window of aspect `a` (None: Glide closes): the game's choice.
@@ -1332,7 +1357,7 @@ impl Glide {
                 hd: Hd::open(gl),
                 aniso: 0.0,
                 aniso_max,
-                textures: BTreeMap::new(),
+                textures: Textures::default(),
                 downloads: 0,
                 palette: vec![0; 256],
                 palette_stamp: palette_hash(&[0; 256]),
@@ -2037,11 +2062,17 @@ impl Glide {
         if self.hud.is_some() {
             self.place_hud(gl, verts);
         }
-        let once = self
+        // the texture as the primitive uses it, looked up once: (once, pending or of a palette
+        // format)
+        let (once, stale) = self
             .tex
             .and_then(|a| self.textures.get(&a))
-            .is_some_and(|t| t.once);
-        self.set(gl, |s| s.once = once);
+            .map_or((false, false), |t| {
+                (t.once, t.pending.is_some() || paletted(t.format))
+            });
+        if once != self.state.once {
+            self.set(gl, |s| s.once = once);
+        }
         if mode != self.batch_mode {
             self.flush(gl);
             self.batch_mode = mode;
@@ -2052,7 +2083,7 @@ impl Glide {
         // the combine units a byte each, then invert bits, texturing, the layer (12 bits: up to
         // MAX_LAYERS) and the replacement's layer + 1, its size
         let bytes = |u: [u32; 5]| u[0] | u[1] << 8 | u[2] << 16 | u[3] << 24;
-        if let Some(a) = self.tex {
+        if let Some(a) = self.tex.filter(|_| stale) {
             self.repalette(a);
             self.commit(gl, a);
         }
