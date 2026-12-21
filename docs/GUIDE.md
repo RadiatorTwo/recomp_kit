@@ -471,7 +471,10 @@ and the hook's autopilot never took a step (`256 / 0x114 = 0`). Instead
     refreshes (240 on 480 Hz) landed near the boundary sometimes one refresh early, sometimes
     late. `frame_limit::pace` gives every picture its refresh of the window's display
     (`vblank::grid`, `Pacer::pace_on`): swapped halfway before it, drawn for its time
-    (`Pacer::next_shown`). `frame_limit::period` is the period for `LogicClock::frame`.
+    (`Pacer::next_shown`). `frame_limit::period` is the period for `LogicClock::frame`. A port
+    that waits before it draws a picture (the turn handed over) counts back from
+    `Pacer::next_swap`, not from `next_shown`: that is the refresh, half a refresh to two after
+    the swap, and every picture would be begun too late (rustemonium `frames::wait`).
 15. **Never a time step shorter than the game was made for.** Giving the game the real time
     since the last picture as its step (whole milliseconds at 900 fps) keeps its clock right
     but not its logic: POD's fixed-point physics stopped the computer's cars and made every

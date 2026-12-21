@@ -258,6 +258,9 @@ Found by comparing each port's `crates/` with the kit's history. Done: the four 
   478 fps; 120 on 240 Hz: 101 -> 120); in the kit only unit tests. The clock's turns
   (`clock_turn`) keep the kit's average rate, POD's do not. Ports with a copy of the old pace:
   not changed yet. The launcher: two columns for long pages, buttons under the image field.
+- [x] From rustemonium (2026-12-21): `Pacer::next_swap`, when the next picture is best swapped,
+  for a port that waits before drawing it. The new pace measured there too (480 Hz: 452 -> ~480
+  pictures a second, 99th percentile between two 4.18 -> 2.13 ms).
 - [ ] To check in a game that uses `frame_limit`: a G-Sync/FreeSync display in fullscreen; a 60 Hz
   display with the logic locked.
 - [x] From motorhead_rust 34e39c1 (2026-12-20): the game's own force feedback

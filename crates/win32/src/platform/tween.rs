@@ -151,6 +151,8 @@ impl LogicClock {
 pub struct Pacer {
     /// when the picture drawn after this swap is shown
     next: Mutex<Option<Instant>>,
+    /// when that picture is swapped at the best (`next_swap`)
+    swap: Mutex<Option<Instant>>,
     turns: Mutex<Option<Turns>>,
     /// the driver keeps a picture ready: the next is shown up to two periods from now
     ahead: AtomicBool,
@@ -160,6 +162,7 @@ impl Pacer {
     pub const fn new() -> Self {
         Pacer {
             next: Mutex::new(None),
+            swap: Mutex::new(None),
             turns: Mutex::new(None),
             ahead: AtomicBool::new(false),
         }
@@ -171,12 +174,14 @@ impl Pacer {
         self.ahead.store(false, Ordering::Relaxed);
         if period.is_zero() {
             *self.next.lock().unwrap() = None;
+            *self.swap.lock().unwrap() = None;
             return;
         }
         let mut next = self.next.lock().unwrap();
         let (at, then) = clock_turn(*next, Instant::now(), period);
         *next = Some(then);
         drop(next);
+        *self.swap.lock().unwrap() = Some(then);
         sleep_until(at);
     }
 
@@ -193,6 +198,7 @@ impl Pacer {
             _ => now,
         };
         *next = Some(at + period);
+        *self.swap.lock().unwrap() = *next;
     }
 
     /// Each picture has its refresh of the display (`grid`), `step` refreshes after the one
@@ -210,8 +216,25 @@ impl Pacer {
             // matter (a compositor picks its picture up right after a refresh)
             sleep_until(grid.time(refresh as f64 - 0.5));
         }
-        let shown = t.after(step) + queue as i64;
+        let next = t.after(step);
+        let shown = next + queue as i64;
         *self.next.lock().unwrap() = Some(grid.time(shown as f64));
+        // with one kept ready there is room for the next as soon as the one before is shown
+        let swap = next as f64 - if queue { 1.0 } else { 0.5 };
+        *self.swap.lock().unwrap() = Some(grid.time(swap));
+    }
+
+    /// When a picture drawn now is best swapped, or now: before `next_shown` (half a refresh on
+    /// the display's refreshes, two with a picture kept ready). A port that waits before it
+    /// draws a picture (with the turn handed over) begins it as long before this as it takes;
+    /// begun that long before `next_shown`, every picture would miss its refresh.
+    pub fn next_swap(&self) -> Instant {
+        let now = Instant::now();
+        self.swap
+            .lock()
+            .unwrap()
+            .filter(|&t| t > now)
+            .unwrap_or(now)
     }
 
     /// When a picture drawn now will be shown: at the next swap's turn, or now.
@@ -707,6 +730,24 @@ mod tests {
             assert!((at - at.round()).abs() < 0.01, "{at}");
             assert!(at - g.position(Instant::now()) > 1.9);
         }
+    }
+
+    #[test]
+    fn next_picture_swapped_before_its_refresh() {
+        let g = Grid::steady(Instant::now(), Duration::from_millis(20));
+        let p = Pacer::new();
+        // every second refresh: swapped halfway before the one it is shown at
+        p.pace_on(2.0, &g, false, false);
+        let ahead = g.position(p.next_shown()) - g.position(p.next_swap());
+        assert!((ahead - 0.5).abs() < 0.01, "{ahead}");
+        // every refresh with one kept ready: two before (or now, when that is past)
+        p.pace_on(1.0, &g, true, true);
+        let swap = p.next_swap();
+        let ahead = g.position(p.next_shown()) - g.position(swap);
+        assert!(ahead < 2.01 && ahead > 0.9, "{ahead}");
+        // by the clock the turn is the swap's
+        p.pace(Duration::from_millis(50));
+        assert_eq!(p.next_shown(), p.next_swap());
     }
 
     #[test]
