@@ -2530,10 +2530,22 @@ fn no_console(_: &mut Cpu) -> u32 {
     0
 }
 
-/// GetDiskFreeSpaceA(root, sectors a cluster, bytes a sector, free clusters, clusters): 1 GB
-/// free of 2 GB.
+/// Sectors a cluster, bytes a sector, free clusters, clusters of a drive: 1 GB free of 2 GB,
+/// the CD (D:) full as every CD is. Games tell a CD from a copy on a hard disk by it (POD
+/// before the championship's end video: "Please insert POD CD-ROM").
+fn disk_space(drive: u8) -> [u32; 4] {
+    match drive.to_ascii_uppercase() {
+        b'D' => [1, 2048, 0, 330_000],
+        _ => [8, 512, 262_144, 524_288],
+    }
+}
+
+/// GetDiskFreeSpaceA(root, sectors a cluster, bytes a sector, free clusters, clusters); no
+/// root: the current drive.
 fn get_disk_free_space(c: &mut Cpu) -> u32 {
-    for (k, v) in [(1, 8), (2, 512), (3, 262_144), (4, 524_288)] {
+    let root = arg(c, 0);
+    let drive = if root == 0 { b'C' } else { mem().rd8(root) };
+    for (k, v) in (1..).zip(disk_space(drive)) {
         if arg(c, k) != 0 {
             mem().wr32(arg(c, k), v);
         }
@@ -2954,7 +2966,16 @@ fn exit_process_from_terminate(c: &mut Cpu) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::inside;
+    use super::{disk_space, inside};
+
+    #[test]
+    fn a_cd_has_no_free_space() {
+        // POD's CD check (0x4a9258) takes a drive with free clusters for a copy
+        assert_eq!(disk_space(b'D')[2], 0);
+        assert_eq!(disk_space(b'd')[2], 0);
+        // the hard disk has room for saves
+        assert!(disk_space(b'C')[2] > 0);
+    }
 
     #[test]
     fn writes_inside_the_game_folder_also_into_missing_folders() {
