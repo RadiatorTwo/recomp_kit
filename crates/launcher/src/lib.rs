@@ -102,6 +102,11 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// A setting's row in a settings tab.
+const ROW_HEIGHT: f32 = 26.0;
+/// A settings tab with more rows than this is shown in two columns.
+const LONG_PAGE: usize = 10;
+
 /// What a task on its own thread reports.
 enum Msg {
     Progress(String),
@@ -370,12 +375,13 @@ impl App {
             Some(dir) => look.note(ui, &format!("Installed in {}", dir.display())),
             None => {
                 look.note(ui, "The game's CD in a drive, or an image of it (.cue with its .bin files, .iso, .bin, .img, .mdf): the game and its music installed at the first Play, the CD or image never changed.");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.image)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("No CD or image chosen"),
+                );
+                // under the field, from its left edge
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.image)
-                            .desired_width(ui.available_width() - 220.0)
-                            .hint_text("No CD or image chosen"),
-                    );
                     if look
                         .button(ui, "Image")
                         .on_hover_text("Choose an image of the CD")
@@ -451,49 +457,72 @@ impl App {
         let mut error = None;
         look.section(ui, page.title);
         look.note(ui, "Saved at once; the game uses them at its next start. Point at a name for what it does.");
+        let rows: Vec<_> = page
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                row.saved_choices(display)
+                    .map(|(choices, cur)| (i, row, choices, cur))
+            })
+            .collect();
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
-                for (i, row) in page.rows.iter().enumerate() {
-                    let Some((choices, cur)) = row.saved_choices(display) else {
-                        continue;
-                    };
-                    ui.horizontal(|ui| {
-                        let (rect, label) =
-                            ui.allocate_exact_size(vec2(200.0, 26.0), Sense::hover());
-                        ui.painter().text(
-                            rect.left_center(),
-                            egui::Align2::LEFT_CENTER,
-                            row.name,
-                            egui::TextStyle::Body.resolve(ui.style()),
-                            ui.visuals().text_color(),
-                        );
-                        if !row.note.is_empty() {
-                            label.on_hover_text(row.note);
-                        }
-                        let mut chosen = cur;
-                        let shown = choices.get(cur).cloned().unwrap_or_default();
-                        ComboBox::from_id_salt((k, i))
-                            .selected_text(shown)
-                            .show_ui(ui, |ui| {
-                                for (n, text) in choices.iter().enumerate() {
-                                    ui.selectable_value(&mut chosen, n, text);
+                // a long page in two columns, read down the left one first: all of it without
+                // scrolling
+                let columns = if rows.len() > LONG_PAGE { 2 } else { 1 };
+                let per_column = rows.len().div_ceil(columns).max(1);
+                ui.columns(columns, |uis| {
+                    for (ui, rows) in uis.iter_mut().zip(rows.chunks(per_column)) {
+                        for (i, row, choices, cur) in rows {
+                            let mut chosen = *cur;
+                            ui.horizontal(|ui| {
+                                // (and a gap to the column at the right)
+                                let gap = if columns > 1 { 16.0 } else { 0.0 };
+                                let choice =
+                                    ui.spacing().combo_width + ui.spacing().item_spacing.x + gap;
+                                let name = (ui.available_width() - choice).min(200.0);
+                                let (rect, label) =
+                                    ui.allocate_exact_size(vec2(name, ROW_HEIGHT), Sense::hover());
+                                ui.painter().text(
+                                    rect.left_center(),
+                                    egui::Align2::LEFT_CENTER,
+                                    row.name,
+                                    egui::TextStyle::Body.resolve(ui.style()),
+                                    ui.visuals().text_color(),
+                                );
+                                if !row.note.is_empty() {
+                                    label.on_hover_text(row.note);
                                 }
+                                let shown = choices.get(*cur).cloned().unwrap_or_default();
+                                let mut combo =
+                                    ComboBox::from_id_salt((k, *i)).selected_text(shown);
+                                if columns > 1 {
+                                    // a long choice stays in its column
+                                    combo = combo.truncate();
+                                }
+                                combo.show_ui(ui, |ui| {
+                                    for (n, text) in choices.iter().enumerate() {
+                                        ui.selectable_value(&mut chosen, n, text);
+                                    }
+                                });
                             });
-                        if chosen != cur {
-                            // not set up yet: the game folder is made for the settings
-                            match std::fs::create_dir_all(win32::platform::game_dir()) {
-                                Ok(()) => row.choose_saved(chosen, display),
-                                Err(e) => {
-                                    error = Some(format!(
-                                        "Cannot make {}: {e}",
-                                        win32::platform::game_dir().display()
-                                    ))
+                            if chosen != *cur {
+                                // not set up yet: the game folder is made for the settings
+                                match std::fs::create_dir_all(win32::platform::game_dir()) {
+                                    Ok(()) => row.choose_saved(chosen, display),
+                                    Err(e) => {
+                                        error = Some(format!(
+                                            "Cannot make {}: {e}",
+                                            win32::platform::game_dir().display()
+                                        ))
+                                    }
                                 }
                             }
                         }
-                    });
-                }
+                    }
+                });
             });
         if let Some(e) = error {
             self.say(e, true);
