@@ -250,10 +250,16 @@ Found by comparing each port's `crates/` with the kit's history. Done: the four 
 - [x] From motorhead_rust a43d25e (2026-12-20): a logic frame each refresh on a display of the
   logic's rate (`frame_limit::locked`, `pace_locked`, `LogicClock::step`, `gl::set_swap_wait`).
   Only unit tests so far, also not checked on a real 60 Hz display in the port.
+- [x] From rust_pod_gold (2026-12-21, its issue #22): the pace on the display's own refreshes
+  (`vblank.rs`, `tween::Turns` by refresh numbers, `frame_limit::pace`), one picture kept ready
+  from 100 Hz on (`gl::set_queue`); LESSONS Vsync rewritten. In place of `gl::swap_grid`,
+  `gl::refresh_free`, `gl::set_swap_wait`, `window::vblank` and the setting "Display pace"
+  (`options::display_pace`: a port that has the row drops it). Measured in POD (480 Hz: 453 ->
+  478 fps; 120 on 240 Hz: 101 -> 120); in the kit only unit tests. The clock's turns
+  (`clock_turn`) keep the kit's average rate, POD's do not. Ports with a copy of the old pace:
+  not changed yet. The launcher: two columns for long pages, buttons under the image field.
 - [ ] To check in a game that uses `frame_limit`: a G-Sync/FreeSync display in fullscreen; a 60 Hz
-  display with the logic locked; and rust_ignition's turns just after a refresh (an eighth)
-  against the kit's halfway between two, with a picture log (Ignition at 240 Hz: a quarter of
-  the pictures a refresh early or late with halfway, before the refreshes were smoothed).
+  display with the logic locked.
 - [x] From motorhead_rust 34e39c1 (2026-12-20): the game's own force feedback
   (`force_feedback.rs`: the pads report it; several effects at once, of each motor the
   strongest; a rest only for endless periodic effects set while playing, so a one-off shake is

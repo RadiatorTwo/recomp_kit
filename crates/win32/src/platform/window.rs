@@ -181,7 +181,7 @@ pub fn pump(wait: Duration) {
     if !on_main() {
         return;
     }
-    // the window's display for the other threads (`refresh_hz`, `vblank`)
+    // the window's display for the other threads (`refresh_hz`, `display_name`)
     let _ = display();
     with_host(|h| {
         if let Some((px, w, hh)) = PENDING.lock().unwrap().take() {
@@ -1156,53 +1156,24 @@ pub fn display_modes() -> ((u32, u32), Vec<(u32, u32)>) {
     })
 }
 
-/// The display's refreshes as the desktop's compositor keeps them: when one is (the last or
-/// the next) and the time between two (None when unknown: not Windows, no compositor, or the
-/// window not on the main display, whose refreshes the compositor gives). Pictures paced by a
-/// clock of their own drift against the display's; this lets a pace keep to its refreshes
-/// (`tween::Pacer::pace_on`).
+/// The refresh rate the desktop's compositor keeps (Hz): the main display's, for the log. Never
+/// to pace by (LESSONS, Vsync; `vblank::grid` has the refreshes of the window's display).
 #[cfg(windows)]
-pub fn vblank() -> Option<(std::time::Instant, Duration)> {
+pub fn compositor_hz() -> Option<f64> {
     use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
-    use windows_sys::Win32::System::Performance::{
-        QueryPerformanceCounter, QueryPerformanceFrequency,
-    };
+    use windows_sys::Win32::System::Performance::QueryPerformanceFrequency;
     let mut info: DWM_TIMING_INFO = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<DWM_TIMING_INFO>() as u32;
-    let (mut now, mut freq) = (0i64, 0i64);
-    let at = std::time::Instant::now();
-    unsafe {
-        if DwmGetCompositionTimingInfo(std::ptr::null_mut(), &mut info) != 0
-            || QueryPerformanceCounter(&mut now) == 0
-            || QueryPerformanceFrequency(&mut freq) == 0
-        {
-            return None;
-        }
-    }
-    if freq <= 0 || info.qpcRefreshPeriod == 0 || info.qpcVBlank == 0 {
-        return None;
-    }
-    let secs = |ticks: u64| Duration::from_secs_f64(ticks as f64 / freq as f64);
-    let period = secs(info.qpcRefreshPeriod);
-    // the compositor's refreshes are the main display's: only for a window on it, and only
-    // when its rate is the display's (a window on another display got the main display's
-    // rate: a race locked to it ran 2x on 120 Hz beside a 60 Hz main display)
-    let Display { hz, main, .. } = display();
-    if !main || hz.is_none_or(|hz| (period.as_secs_f64() * hz - 1.0).abs() > 0.02) {
-        return None;
-    }
-    // a refresh: the compositor gives the last or the next one
-    let (now, vb) = (now as u64, info.qpcVBlank);
-    let refresh = if vb <= now {
-        at.checked_sub(secs(now - vb))?
-    } else {
-        at + secs(vb - now)
+    let mut freq = 0i64;
+    let ok = unsafe {
+        DwmGetCompositionTimingInfo(std::ptr::null_mut(), &mut info) == 0
+            && QueryPerformanceFrequency(&mut freq) != 0
     };
-    Some((refresh, period))
+    (ok && info.qpcRefreshPeriod > 0).then(|| freq as f64 / info.qpcRefreshPeriod as f64)
 }
 
 #[cfg(not(windows))]
-pub fn vblank() -> Option<(std::time::Instant, Duration)> {
+pub fn compositor_hz() -> Option<f64> {
     None
 }
 
@@ -1218,11 +1189,17 @@ pub fn fills_display() -> bool {
     display().full
 }
 
+/// The name of the display the window is on (Windows: `\\\\.\\DISPLAY1`), known as `refresh_hz` is.
+pub fn display_name() -> Option<String> {
+    display().name
+}
+
 /// What is known of the window and its display (`display`).
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Display {
     /// the display's refresh rate (`refresh_hz`)
     hz: Option<f64>,
+    name: Option<String>,
     /// it is the main display
     main: bool,
     /// the window is fullscreen on it
@@ -1233,38 +1210,49 @@ struct Display {
 fn display() -> Display {
     static LAST: Mutex<Option<(std::time::Instant, Display)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap();
-    if let Some((at, seen)) = *last {
+    if let Some((at, seen)) = &*last {
         if at.elapsed() < Duration::from_secs(2) || !on_main() {
-            return seen;
+            return seen.clone();
         }
     } else if !on_main() {
         return Display::default();
     }
     let looked = try_with_host(|h| {
         let Some(w) = h.app.window.as_ref() else {
-            return (None, false, false);
+            return (None, None, false, false);
         };
         let m = w.current_monitor();
         let main = m.is_some() && m == w.primary_monitor();
         let full = w.fullscreen().is_some();
-        (m.and_then(|m| m.refresh_rate_millihertz()), main, full)
+        let hz = m.as_ref().and_then(|m| m.refresh_rate_millihertz());
+        (hz, m.and_then(|m| m.name()), main, full)
     });
     // the host busy (asked from inside a menu) or not there (the launcher): the last value
-    let Some((hz, main, full)) = looked else {
-        return last.map_or(Display::default(), |(_, seen)| seen);
+    let Some((hz, name, main, full)) = looked else {
+        return last
+            .as_ref()
+            .map_or(Display::default(), |(_, seen)| seen.clone());
     };
     let hz = hz
         .filter(|&mhz| mhz >= 20_000)
         .map(|mhz| mhz as f64 / 1000.0);
-    if last.is_none_or(|(_, old)| old.hz != hz || old.main != main) {
+    if last
+        .as_ref()
+        .is_none_or(|(_, old)| old.hz != hz || old.main != main)
+    {
         log!(
             "display: refresh rate {}{}",
             hz.map_or("unknown".into(), |hz| format!("{hz:.3} Hz")),
             if main { "" } else { ", not the main display" }
         );
     }
-    let seen = Display { hz, main, full };
-    *last = Some((std::time::Instant::now(), seen));
+    let seen = Display {
+        hz,
+        name,
+        main,
+        full,
+    };
+    *last = Some((std::time::Instant::now(), seen.clone()));
     seen
 }
 

@@ -469,10 +469,9 @@ and the hook's autopilot never took a step (`256 / 0x114 = 0`). Instead
     pacing waits only after showing, the logic frame's picture, which takes longer to compute,
     is late every time. Your own clock drifts against the screen's: a picture for every two
     refreshes (240 on 480 Hz) landed near the boundary sometimes one refresh early, sometimes
-    late. In a window the swap does not help (it does not wait for the refresh).
-    `Pacer::pace_on` with `window::vblank()` (the compositor's times) puts every picture in the
-    middle between two refreshes. The frame rate is a whole fraction of the refresh rate, at
-    most what the game reliably manages.
+    late. `frame_limit::pace` gives every picture its refresh of the window's display
+    (`vblank::grid`, `Pacer::pace_on`): swapped halfway before it, drawn for its time
+    (`Pacer::next_shown`). `frame_limit::period` is the period for `LogicClock::frame`.
 15. **Never a time step shorter than the game was made for.** Giving the game the real time
     since the last picture as its step (whole milliseconds at 900 fps) keeps its clock right
     but not its logic: POD's fixed-point physics stopped the computer's cars and made every
@@ -574,17 +573,17 @@ pointers. Patches to memory (`on_start`) do not reach code that is already compi
 `gl::set_vsync(true)` sets the swap interval to 1 (from the next swap on). It is a setting of
 its own, not tied to the frame rate (with G-Sync you often want it off). The pacing stays with
 the port (`platform::frame_limit` has vsync and a frame limit as settings, and `pace` for a
-game whose logic takes its time step from the clock). The driver buffers pictures and the swap returns at once as long as the game is
-slower than the screen (LESSONS, Vsync). The exception: if the chosen rate is at 97 % of the
-refresh rate or above (or unlimited), draw pictures right after each other and let the swap do
-the pacing. Otherwise your own clock next to the screen's misses refreshes (only visible in
-CapFrameX).
+game whose logic takes its time step from the clock). The swap waits only while
+another picture is pending, so neither its return nor its end tells when a refresh was
+(LESSONS, Vsync): `pace` takes the refreshes from the display itself (`vblank.rs`). With a picture
+each refresh in fullscreen the swap paces and the driver keeps one picture ready
+(`gl::set_queue`, from 100 Hz on).
 
 Logic at a fixed 60 Hz on a 60 Hz display (a 59.94 Hz TV): no pictures between, a logic frame
 each refresh. While `frame_limit::locked(60.0)`, call `LogicClock::step` instead of
 `LogicClock::frame`, draw the newest frame as it is (no `alpha`) and call
-`frame_limit::pace_locked` at the swap. Displays with a variable refresh (G-Sync, FreeSync) are
-noticed in fullscreen (`gl::refresh_free`) and paced by the clock alone in `frame_limit::pace`.
+`frame_limit::pace_locked` at the swap. Displays with a variable refresh (G-Sync, FreeSync)
+have no even refreshes: the swap or the clock paces there.
 
 ## 8f. The port's own settings menu
 

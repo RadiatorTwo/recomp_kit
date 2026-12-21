@@ -123,7 +123,8 @@ game can use. A game is checked in its own port; the kit by its own tests and th
   window, gl, glide (the version before Future Cop's effects; global state, drawn from any
   thread with its own shared context and `Local` objects, `glFlush` only while two threads
   draw; the alpha test as vertex data), display,
-  dialog, gl (`set_vsync`: swap interval 1, the pace stays the game's; `share`/`Shared`
+  dialog, vblank (the refreshes of the window's display, numbered: `frame_limit::pace` keeps to
+  them), gl (`set_vsync`: swap interval 1, the pace stays the game's; `share`/`Shared`
   and `stage`: Glide pictures are shown by a present thread, `window::present_later`,
   `--present=0` off), sample (sampling profiler, `--sample`), stats (frames a second and a frame time graph in the window, `--stats`; every 10 s a "perf:" line in the log), sysinfo (the "system:" lines for players' reports: system, driver, settings, overlays hooked in), picture_log (`--picture-log=file`, a line per picture), menupad (gamepad in menus; the game gives its items with `Game::menu`), record,
   savestate (the game calls `level_start` / `frame`), cheats (`Game::cheats`, run by the game's

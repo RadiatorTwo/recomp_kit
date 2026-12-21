@@ -621,63 +621,52 @@ White. Most apply to any game of that time. Add new ones here.
 
 ## Vsync
 
-- With vsync the swap does not tell when the refresh is: while the game is slower than the
-  display the driver queues the picture and returns at once (Nuclear Strike at 480 Hz: swap
-  and glFinish after it never waited). Keep the port's own pacing and only set the swap
-  interval; when the pace runs ahead, the swap waits and the pace starts again from then.
+- The refreshes come from the display (`vblank::grid`, D3DKMTWaitForVerticalBlankEvent on the
+  window's own display: within 0.02 ms of an even grid, 0.15 ms for one in a hundred), from
+  nothing else. Two sources that were wrong:
+  - the ends of the swaps: a swap waits for a refresh only while another picture is pending. At
+    120 pictures a second on 240 Hz they ended anywhere, the grid was lost and found every 30
+    swaps and the pace changed with it: 101 pictures a second, 8.3 and 12.3 ms apart, a stutter
+    every 0.3 s (POD's issue #22). Swaps without a grid are no sign of a variable refresh either;
+  - the compositor (DwmGetCompositionTimingInfo, NULL window): the main display's refreshes
+    whatever display the window is on (POD's race, locked to them, ran 2x on 120 Hz beside a 60
+    Hz main display), and up to half a refresh off while the pictures go straight to the display.
+- Each picture has a refresh, by number (`tween::Turns`): it is swapped halfway before it and
+  shows the game at that refresh's time (`Pacer::next_shown`), not at the time of the swap. A
+  clock of our own drifts against the display's: a picture near a refresh goes either way
+  (Recoil's moving tank lagged and jumped).
+- A limit that is no whole fraction of the refresh rate keeps its own average, each picture at
+  the refresh next to its turn (`frame_limit::period_on`; rounded up to whole refreshes, 144 on
+  480 Hz was 120). A late picture moves only itself, not the turns after it.
+- A picture each refresh in fullscreen: the swap paces, no turn of our own, and the driver keeps
+  one picture ready (`gl::set_queue`). With glFinish after each swap none is ready, and every
+  picture longer than a refresh loses one: POD at 480 Hz, 1.1 ms a picture and one in a hundred
+  above 2.08 ms, showed 453 a second, now 478 of 479. (Future Cop's ~472 at 480 Hz, once put
+  down to the driver, looks like the same.) A fence after the swap, waited for before the next,
+  keeps it at one: without it the driver took several and gave them back in bursts. It costs a
+  refresh of delay, so not below 100 Hz.
+- With a picture ready the next is shown up to two periods from now: `LogicClock::frame` may run
+  the logic that much before it is due. Waiting up to one period emptied the queue at every
+  logic frame.
+- Never step a game's logic by the count of swaps: a picture that misses its refresh makes the
+  game slow; the logic keeps to the clock (GUIDE 8b).
+- A display with a variable refresh (G-Sync, FreeSync) has no even blanks, so no grid: the swap
+  or the clock paces. Not measured yet.
 - In a window the desktop's compositor already keeps tearing away; vsync matters in
   (borderless) fullscreen. With G-Sync/FreeSync there is no tearing below the display's
   maximum anyway: make vsync a setting of its own (off: no cap), not tied to a frame rate.
-- At a chosen rate near the display's refresh (97% of it or above) or unlimited, with vsync
-  on, let the swap pace the pictures: draw one after another. Our clock beside the screen's
-  missed refreshes: at 120 fps on 120 Hz a picture 1.4 ms late after the game's own frame was
-  shown twice or replaced unseen, ~2 a second. Only CapFrameX (display changes) showed it; our
-  own frame log showed 10 then 6.6 ms and looked fine.
 - Pace before showing (`GlideExt::before_shown`), not after: shown at once, a picture that took
   longer to draw (the logic frame's) came late and the object in it lagged behind.
-- Our own clock drifts against the display's: 240 pictures a second on 480 Hz, each for two
-  refreshes, landed a refresh early or late now and then (a picture near a refresh goes either
-  way): the moving tank lagged and jumped. In a window the swap does not wait for the refresh
-  (it returned after 1.5 to 2.3 ms with any swap interval). `Pacer::pace_on` keeps each picture
-  halfway between two refreshes from the compositor's timing (`window::vblank`,
-  DwmGetCompositionTimingInfo; its qpcVBlank may be the next refresh, in the future); pick a
-  whole fraction of the refresh the game reaches with room (Recoil: at most 240, ~400 max).
-  Rounding: 480.001 Hz / 240 is two refreshes, not three.
-- A limit that is no whole fraction of the refresh rate keeps its own average, each picture at
-  the refresh next to its turn (`frame_limit::period_on`). Rounded up to whole refreshes, 144 on
-  480 Hz was 120, and 115 with each turn counted from the last picture shown: every missed turn
-  was a refresh lost. `tween::Turns` counts from the turn wanted. The compositor's refresh
-  times were up to half a refresh off while the game's pictures went straight to the display
-  (Pandemonium): they are smoothed, not taken as they are.
 - A texture another context may be drawing is never uploaded anew: the settings menu flickered
   over the game while the present thread drew it. Two textures in turn, the new one shown when
   its upload is finished (`gl::Gl::overlay`).
-- The compositor's timing (DwmGetCompositionTimingInfo, NULL window) is the main display's.
-  A window on another display got the main display's rate: POD's race, locked to it, ran 2x
-  on a 120 Hz display beside a 60 Hz main one, 4x on 240 Hz. `window::vblank` gives it only
-  for a window on the main display at that display's rate, else None; the rate of the
-  window's own display is `window::refresh_hz` (looked up at `pump`, so other threads have
-  it too). Never step a game's logic by the count of swaps either: a picture that misses its
-  refresh makes the game slow; the logic keeps to the clock (GUIDE 8b).
-- For a window on another display the refreshes come from the swaps (`gl::swap_grid`,
-  setting Display pace): with vsync the present thread ends each swap with glFinish, and the
-  swaps' ends, followed like a PLL, give the grid `Pacer::pace_on` keeps to. POD at 240 Hz on
-  a second display: in menus 99% of the ends within a tenth of a refresh of the grid, in a
-  race ~70% (the rest up to 1.7 ms early, the swap not waiting); the grid stays while most
-  fall on it, those off it do not move it.
-- A display with a variable refresh (G-Sync, FreeSync) shows a picture when it comes: with vsync
-  the swaps fall on no grid, and a pace on one put Ignition's pictures 1, 1.5, 2 or 2.5
-  refreshes apart on 480 Hz. `gl::refresh_free`: 120 swaps without a grid in fullscreen, then
-  the clock alone. Not in a window: there the swap does not wait for the refresh on any display.
 - Logic at 60 Hz by our clock on a 59.94 Hz TV: a picture now twice, now not at all. A logic
   frame each refresh instead (`frame_limit::locked`, Motorhead's issue #14).
 - With vsync the driver may queue several swaps ahead of the screen: a menu highlight drawn in
   2D followed the mouse that many refreshes late (Future Cop issue #57). 2D frames (menus,
   videos) shown with vsync end with glFinish (`gl::Gl::draw`); 3D pictures are paced by the
   game's frame rate code and left alone.
-- At 480 Hz Future Cop showed ~472 fps with vsync: our work between swaps was ~0.75 ms, the
-  loss was inside SwapBuffers (~10 swaps a second waited two refreshes). Not the pacing's
-  fault: do not tune it for that. Overlays (RTSS) hook SwapBuffers too.
+- Overlays (RTSS) hook SwapBuffers too.
 
 ## Modern effects
 
