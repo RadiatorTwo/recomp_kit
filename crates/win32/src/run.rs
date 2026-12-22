@@ -165,13 +165,14 @@ fn start() -> u32 {
 
 /// The start window's bar over compiling: decoding the functions takes about the first 15 %,
 /// lifting the next 25 %, compiling on every core most of the rest (as measured on first
-/// starts; linking the cached code is quick).
+/// starts; linking the cached code is quick). Only compiling counts the functions: lifting goes
+/// through the same ones before, and a count in both looked as if it started again.
 fn compile_progress(step: recomp::jit::Step, done: usize, total: usize) {
     use recomp::jit::Step;
     let part = done as f32 / total.max(1) as f32;
     let (text, fill) = match step {
         Step::Lift => (
-            format!("Translating the game's code... {done} of {total} functions"),
+            "Translating the game's code...".to_string(),
             0.15 + 0.25 * part,
         ),
         Step::Compile => (
