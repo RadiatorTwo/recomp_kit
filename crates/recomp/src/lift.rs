@@ -2558,7 +2558,8 @@ fn flag_set(bits: u32) -> u8 {
 /// where only a branch reads a few: in loops each became a block parameter Cranelift keeps,
 /// all computed in every pass (parity by popcnt, sign, overflow). Calls, returns, jumps out of
 /// the function or through a table count as reading all (code may pass flags across them);
-/// a shift or rotate by a count that may be 0 leaves the flags it sets (reads them too).
+/// a shift or rotate by a count that may be 0, and a repeated comparison (cmps, scas), may leave
+/// the flags it sets (reads them too).
 fn flag_liveness(code: &mut crate::discover::Code, addrs: &[u32]) -> HashMap<u32, u8> {
     use Mnemonic::*;
     let inside: std::collections::HashSet<u32> = addrs.iter().copied().collect();
@@ -2577,6 +2578,12 @@ fn flag_liveness(code: &mut crate::discover::Code, addrs: &[u32]) -> HashMap<u32
             if !sure {
                 uses |= defs;
             }
+        }
+        // comparing with ecx 0 compares nothing and leaves them too (`xor eax, eax; repe cmpsb`)
+        if matches!(i.mnemonic(), Cmpsb | Cmpsw | Cmpsd | Scasb | Scasw | Scasd)
+            && (i.has_repe_prefix() || i.has_repne_prefix())
+        {
+            uses |= defs;
         }
         let next = Some(i.next_ip32()).filter(|n| inside.contains(n));
         let target = direct_target(&i);

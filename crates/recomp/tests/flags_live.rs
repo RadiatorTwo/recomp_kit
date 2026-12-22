@@ -64,12 +64,33 @@ fn loop_carry(a: &mut CodeAssembler) -> Result<(), IcedError> {
     a.ret()
 }
 
-const SNIPPETS: [(&str, Snippet); 5] = [
+/// (a, b, count): eax = CF, edx = ZF after cmp a, b and a comparison of `count` equal bytes
+/// (0: none is compared, cmp's flags stay)
+fn compare_none(a: &mut CodeAssembler) -> Result<(), IcedError> {
+    a.push(esi)?;
+    a.push(edi)?;
+    a.mov(ecx, dword_ptr(esp + 20))?;
+    a.mov(esi, esp)?;
+    a.mov(edi, esp)?;
+    a.mov(eax, dword_ptr(esp + 12))?;
+    a.cmp(eax, dword_ptr(esp + 16))?;
+    a.repe().cmpsb()?;
+    a.mov(eax, 0)?;
+    a.mov(edx, 0)?;
+    a.setb(al)?;
+    a.sete(dl)?;
+    a.pop(edi)?;
+    a.pop(esi)?;
+    a.ret()
+}
+
+const SNIPPETS: [(&str, Snippet); 6] = [
     ("cmp_ret", cmp_ret),
     ("after_call", after_call),
     ("shift_by", shift_by),
     ("inc_keeps_cf", inc_keeps_cf),
     ("loop_carry", loop_carry),
+    ("compare_none", compare_none),
 ];
 
 #[test]
@@ -81,6 +102,10 @@ fn flags_reach_their_readers() {
         assert_eq!(g.call(2, &[x, y, 0]).r[0], cf, "shift by 0: {x} {y}");
         assert_eq!(g.call(2, &[x, y, 1]).r[0], 0, "shift by 1: {x} {y}");
         assert_eq!(g.call(3, &[x, y]).r[0], cf, "inc: {x} {y}");
+        let cpu = g.call(5, &[x, y, 0]);
+        assert_eq!((cpu.r[0], cpu.r[2]), (cf, (x == y) as u32), "nothing compared: {x} {y}");
+        let cpu = g.call(5, &[x, y, 4]);
+        assert_eq!((cpu.r[0], cpu.r[2]), (0, 1), "equal bytes: {x} {y}");
     }
     // 3 x 0x60000000: the third addition carries
     let cpu = g.call(4, &[0x6000_0000, 3]);

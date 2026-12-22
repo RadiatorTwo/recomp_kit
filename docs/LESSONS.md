@@ -129,6 +129,10 @@ White. Most apply to any game of that time. Add new ones here.
   products (lowered to one pmaddwd); packs and unpacks work on [dst, src] in one vector.
 - Keep AC and ID through pushfd/popfd: the CPUID presence test flips ID.
 - `in` from the gameport reads 0xff (nothing connected); `out` does nothing.
+- Flag liveness: an instruction that may leave the flags alone counts as reading them too: shifts by
+  0, and `repe cmps`/`repne scas` with ecx 0 (`xor eax, eax; repe cmpsb; je`). Missing the second
+  one crashed Black & White: Creature Isle on entering its world. To find such a fault:
+  `FLAGS_ALL` (all flags computed), then a test in `flags_live.rs`.
 
 ## Speed
 
