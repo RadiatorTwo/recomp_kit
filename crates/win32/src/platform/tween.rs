@@ -113,8 +113,12 @@ impl LogicClock {
         }
         // (with a picture kept ready the next is shown a refresh later: a wait up to one period
         // before the frame is due emptied the queue at every logic frame)
+        // Half a period more: the frame's own drawing has its turn up to that long before
+        // (`Pacer::pace_on` waits halfway between two refreshes), and a frame that started
+        // after it swapped late, some logic frames by 2.6 ms at 120 Hz (which ones depends on
+        // where the clock started between two refreshes: other after each pause).
         let ahead = if pacer.ahead.load(Ordering::Relaxed) { 2 } else { 1 };
-        let start = due.checked_sub(ahead * period).unwrap_or(due);
+        let start = due.checked_sub(ahead * period + period / 2).unwrap_or(due);
         let now = Instant::now();
         if now < start {
             super::without_turn(|| std::thread::sleep(start - now));
@@ -209,29 +213,34 @@ impl Pacer {
 
     /// Each picture has its refresh of the display (`grid`), `step` refreshes after the one
     /// before: this swap waits until only that refresh is ahead, and the next picture is shown
-    /// at the next one's time. `swap_waits`: a picture each refresh in fullscreen, where the swap
-    /// itself waits; `queue`: the driver keeps one ready (`gl::set_queue`).
-    pub fn pace_on(&self, step: f64, grid: &Grid, swap_waits: bool, queue: bool) {
+    /// at the next one's time. `queue`: the driver keeps one ready (`gl::set_queue`).
+    pub fn pace_on(&self, step: f64, grid: &Grid, queue: bool) {
         self.ahead.store(queue, Ordering::Relaxed);
         let mut turns = self.turns.lock().unwrap();
         let now = grid.position(Instant::now());
         let (t, refresh) = Turns::next(*turns, now, step, queue);
         *turns = Some(t);
-        if !swap_waits {
-            // halfway from the refresh before: clear of both, a little early or late does not
-            // matter (a compositor picks its picture up right after a refresh)
-            sleep_until(grid.time(refresh as f64 - 0.5));
-        }
+        // halfway from the refresh before: clear of both, a little early or late does not
+        // matter (a compositor picks its picture up right after a refresh). With one kept ready
+        // (`queue`) right after its turn's refresh, it is shown at the next. Also where the swap
+        // itself waits (a picture each refresh in fullscreen): one held back by the driver comes
+        // here after that time, and one the driver lets through must not run ahead. That was
+        // left to the driver, and after a pause in POD's race it let them all through
+        // (the wait for the swap before, 8.1 ms at 120 Hz until then, took 0.2 ms): nothing
+        // paced, the pictures came with the logic's frames, 2, 8, 11 and 11 ms apart (POD's
+        // issue #22).
+        let wait = if queue { 0.1 } else { -0.5 };
+        sleep_until(grid.time(refresh as f64 + wait));
         let next = t.after(step);
         let shown = next + queue as i64;
         *self.next.lock().unwrap() = Some(grid.time(shown as f64));
-        // with one kept ready there is room for the next as soon as the one before is shown
-        let swap = next as f64 - if queue { 1.0 } else { 0.5 };
+        // (where this swap's own wait ends, a turn on)
+        let swap = next as f64 + wait;
         *self.swap.lock().unwrap() = Some(grid.time(swap));
     }
 
     /// When a picture drawn now is best swapped, or now: before `next_shown` (half a refresh on
-    /// the display's refreshes, two with a picture kept ready). A port that waits before it
+    /// the display's refreshes, nearly a whole one with a picture kept ready). A port that waits before it
     /// draws a picture (with the turn handed over) begins it as long before this as it takes;
     /// begun that long before `next_shown`, every picture would miss its refresh.
     pub fn next_swap(&self) -> Instant {
@@ -731,7 +740,7 @@ mod tests {
         let g = Grid::steady(Instant::now(), every);
         let p = Pacer::new();
         for _ in 0..5 {
-            p.pace_on(2.0, &g, false, false);
+            p.pace_on(2.0, &g, false);
             let at = g.position(p.next_shown());
             assert!((at - at.round()).abs() < 0.01, "{at}");
             assert!(at - g.position(Instant::now()) > 1.9);
@@ -743,14 +752,15 @@ mod tests {
         let g = Grid::steady(Instant::now(), Duration::from_millis(20));
         let p = Pacer::new();
         // every second refresh: swapped halfway before the one it is shown at
-        p.pace_on(2.0, &g, false, false);
+        p.pace_on(2.0, &g, false);
         let ahead = g.position(p.next_shown()) - g.position(p.next_swap());
         assert!((ahead - 0.5).abs() < 0.01, "{ahead}");
-        // every refresh with one kept ready: two before (or now, when that is past)
-        p.pace_on(1.0, &g, true, true);
+        // every refresh with one kept ready: right after the refresh before (or now, when
+        // that is past)
+        p.pace_on(1.0, &g, true);
         let swap = p.next_swap();
         let ahead = g.position(p.next_shown()) - g.position(swap);
-        assert!(ahead < 2.01 && ahead > 0.9, "{ahead}");
+        assert!(ahead < 0.91 && ahead > 0.0, "{ahead}");
         // by the clock the turn is the swap's
         p.pace(Duration::from_millis(50));
         assert_eq!(p.next_shown(), p.next_swap());

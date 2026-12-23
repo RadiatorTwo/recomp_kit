@@ -114,7 +114,7 @@ pub fn pace(pacer: &Pacer, shortest: Duration) {
     let queue = each && filled && every.is_some_and(|e| e < QUEUE_BELOW);
     super::gl::set_queue(queue);
     match super::vblank::grid() {
-        Some(g) => pacer.pace_on(period.div_duration_f64(g.every()), &g, each && filled, queue),
+        Some(g) => pacer.pace_on(period.div_duration_f64(g.every()), &g, queue),
         // a variable refresh, or not Windows: the swap holds back what is too fast
         None if each => pacer.follow(period),
         None => pacer.pace(period),
