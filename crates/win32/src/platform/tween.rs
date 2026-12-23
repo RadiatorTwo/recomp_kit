@@ -75,14 +75,20 @@ impl LogicClock {
     /// frame, it showed the game earlier than `alpha` can (cut to 0), and the steps were uneven
     /// (Recoil at 120 Hz: 1.80 and 1.54 degrees a picture alternating, 1.67 now).
     ///
-    /// The check is the pending swap's time: a `picture` that swaps first and draws after is
-    /// shown a swap later, possibly after the frame is due (GUIDE 8b, point 16).
+    /// `swaps_first`: `picture` and the frame's own drawing swap first (show the one before) and
+    /// draw after, so what they draw is shown a period after `Pacer::next_shown` at the check
+    /// (GUIDE 8b, point 16). Checked with the pending swap's time, the frame's own drawing was
+    /// shown up to two periods after the frame was due: more than a frame after it above the
+    /// logic's rate, where there is nothing newer to show yet, so it stood at the newest frame
+    /// (POD's issue #22 at 120 pictures and 90 frames: steps of 0.75, 0.41, 1.0 and 0.84 frame).
     pub fn frame(
         &self,
         mut picture: impl FnMut(),
         pacer: &Pacer,
         period: Duration,
+        swaps_first: bool,
     ) -> (u64, Duration) {
+        let lead = if swaps_first { period } else { Duration::ZERO };
         let frame = self.frame_time();
         let due = {
             let mut s = self.state.lock().unwrap();
@@ -100,7 +106,7 @@ impl LogicClock {
         let most = 64;
         let period = if period.is_zero() { frame / 4 } else { period };
         for _ in 0..most {
-            if pacer.next_shown() >= due {
+            if pacer.next_shown() + lead >= due {
                 break;
             }
             picture();
@@ -660,7 +666,7 @@ mod tests {
     fn clock_alpha() {
         let c = LogicClock::new(60);
         assert_eq!(c.alpha(Instant::now()), None);
-        c.frame(|| {}, &Pacer::new(), Duration::ZERO);
+        c.frame(|| {}, &Pacer::new(), Duration::ZERO, false);
         let (due, _) = c.newest().unwrap();
         assert_eq!(c.alpha(due), Some(0));
         assert_eq!(c.alpha(due + c.frame_time() / 2), Some(128));

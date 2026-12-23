@@ -489,7 +489,11 @@ and the hook's autopilot never took a step (`256 / 0x114 = 0`). Instead
     (alpha cut to 256, the race stood still for a picture, 144 pictures a second came out as
     90 with jumps). Measure alpha against the shown time yourself, up to 512, and above 256
     interpolate from the newest noted frame towards the memory's values (rust_pod_gold
-    `frames::alpha`, `pictures::draw`). Also check that a picture really swaps: one that
+    `frames::alpha`, `pictures::draw`). The frame's own drawing swaps first too, and for it
+    the memory holds nothing newer: tell `LogicClock::frame` so (`swaps_first`), or above the
+    logic's rate it stands at the newest frame every few pictures (POD's issue #22: 120
+    pictures, 90 frames, every fourth picture moved half as far; found with a log of the
+    camera's way per picture, the times between the pictures were even). Also check that a picture really swaps: one that
     only draws over the back buffer is never shown, and a picture log looks perfect anyway.
 
 What the faults look like: streaks (something is not drawn in pictures in between and the game
