@@ -495,6 +495,14 @@ and the hook's autopilot never took a step (`256 / 0x114 = 0`). Instead
     pictures, 90 frames, every fourth picture moved half as far; found with a log of the
     camera's way per picture, the times between the pictures were even). Also check that a picture really swaps: one that
     only draws over the back buffer is never shown, and a picture log looks perfect anyway.
+17. **Time to react.** The pictures show the game a frame late, so what the player answers to is
+    a frame older than what the logic checks. Do not add to it: input has to reach the very next
+    logic frame. A game that takes one message a frame after its logic sees a key a frame
+    late; after `input_clock::logic_frame` run its message round while `user32::key_due()`
+    (`user32::keys_frame()` before), and leave it out in the logic frame while
+    `user32::key_held_back()`. Actions with a window of a few frames (a double jump near the top)
+    should also count when the frame on the screen was still in the window, the one before the
+    logic's (rustemonium `frames::take_keys`, `jump.rs`). Not for a demo's recorded input.
 
 What the faults look like: streaks (something is not drawn in pictures in between and the game
 does not clear the screen), fans (a matrix mixed element by element), missing sounds (changes

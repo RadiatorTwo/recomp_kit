@@ -287,6 +287,11 @@ White. Most apply to any game of that time. Add new ones here.
   key stays held after its release, the longer the longer it was held. As Windows does, a
   repeat folds into the pending WM_KEYDOWN's repeat count (`fold_repeat`) and only one
   WM_MOUSEMOVE waits at the end of the queue (`push_move`).
+- Such a game sees a key a logic frame late when it takes the message after its logic, and
+  later still behind another key's messages. Take the keys before the logic frame
+  (`keys_frame`, `key_due`): ~50 ms sooner in Pandemonium. A key's second change must wait for
+  the next frame, or a short tap goes down and up unseen. `key_due` leaves Escape to the
+  game's own round (its pause); a game with another pause key needs that key there.
 - Gamepad triggers do not all rest at 0: a "HID-compliant game controller" through gilrs rests
   at ~0.45, and a fixed threshold (0.3) fired the heavy weapon all the time. Note each pad's
   lowest trigger value seen (the first read to start with) and count 30% of the travel beyond
@@ -550,6 +555,11 @@ White. Most apply to any game of that time. Add new ones here.
   grChromakeyMode and the like, and put those variables in `Statics.left`.
 - Such a single wrong picture hardly shows by looking: take every picture
   (`--shot-every=25 --shot-from=...`) and count its black pixels.
+- A move that "cannot be timed" with pictures between frames may be the delay, not the logic:
+  Pandemonium's double jump is taken for 6 logic frames, the last two after the top, and the
+  top was fully on the screen 41 ms after its logic frame ran. Log per logic frame the pad
+  bits, the value the game tests and the time, and the times of the pictures; then press at
+  every frame around the window (`--input`) before and after the change.
 
 ## Widescreen
 

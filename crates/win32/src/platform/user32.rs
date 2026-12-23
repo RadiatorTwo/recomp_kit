@@ -355,6 +355,51 @@ fn fold_repeat(queue: &mut VecDeque<Msg>, msg: u32, vk: u32) -> bool {
     }
 }
 
+/// Keys that went down or up since the logic frame's start (`keys_frame`).
+static CHANGED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// A game that takes one message a frame, after its logic has read the keys, sees each key a
+/// frame late and a second key two frames later still. Its port can take the keys waiting before
+/// the logic frame (`input_clock::logic_frame`) instead: `keys_frame`, then the game's own round
+/// of messages while `key_due`.
+pub fn keys_frame() {
+    CHANGED.lock().unwrap().clear();
+}
+
+/// The next message is a key's (or a character, a mouse move) that this logic frame can take. A
+/// key's second change waits for the next frame: pressed and released in one, the logic would
+/// not see it. Escape stays where the game takes it (its pause).
+pub fn key_due() -> bool {
+    let front = st().queue.front().copied();
+    front.is_some_and(|m| m.wp != 0x1b && key_turn(&m, &mut CHANGED.lock().unwrap()))
+}
+
+/// The next message is a key's second change in this logic frame: to be left for the next.
+pub fn key_held_back() -> bool {
+    let front = st().queue.front().copied();
+    front.is_some_and(|m| key_change(&m) && CHANGED.lock().unwrap().contains(&m.wp))
+}
+
+/// A key goes down or up (not an auto-repeat).
+fn key_change(m: &Msg) -> bool {
+    match m.msg {
+        WM_KEYDOWN | WM_SYSKEYDOWN => m.lp & 1 << 30 == 0,
+        WM_KEYUP | WM_SYSKEYUP => true,
+        _ => false,
+    }
+}
+
+fn key_turn(m: &Msg, changed: &mut Vec<u32>) -> bool {
+    if key_change(m) {
+        let first = !changed.contains(&m.wp);
+        if first {
+            changed.push(m.wp);
+        }
+        return first;
+    }
+    matches!(m.msg, WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR | WM_MOUSEMOVE)
+}
+
 /// WM_MOUSEMOVE: Windows keeps one pending, at the cursor's latest place; a new move replaces a
 /// move still last in the queue (a move before a click stays, so the click is where it was).
 fn push_move(queue: &mut VecDeque<Msg>, m: Msg) {
@@ -1970,7 +2015,7 @@ pub const IMPORTS: &[Import] = &[
 mod tests {
     use super::{
         Msg, VecDeque, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_MOUSEMOVE, WM_SYSKEYDOWN, WM_SYSKEYUP,
-        fold_repeat, is_keyboard_hook_message, push_move,
+        fold_repeat, is_keyboard_hook_message, key_turn, push_move,
     };
 
     #[test]
@@ -1989,6 +2034,53 @@ mod tests {
             wp,
             lp,
         }
+    }
+
+    /// The messages of `queue` as logic frames take them, frame by frame.
+    fn frames(queue: &[Msg]) -> Vec<Vec<u32>> {
+        let (mut rest, mut out) = (queue, Vec::new());
+        while !rest.is_empty() {
+            let mut changed = Vec::new();
+            let n = rest
+                .iter()
+                .take_while(|m| key_turn(m, &mut changed))
+                .count();
+            assert!(n > 0, "{rest:?}");
+            out.push(rest[..n].iter().map(|m| m.msg).collect());
+            rest = &rest[n..];
+        }
+        out
+    }
+
+    #[test]
+    fn keys_of_a_frame_are_taken_at_once() {
+        // walking on (S repeats) and jumping: no key waits behind another
+        let q = [
+            msg(WM_KEYDOWN, 0x53, 1 << 30 | 1),
+            msg(WM_CHAR, 0x73, 1),
+            msg(WM_KEYUP, 0x53, 3 << 30 | 1),
+            msg(WM_MOUSEMOVE, 0, 0),
+            msg(WM_KEYDOWN, 0x20, 1),
+            msg(WM_CHAR, 0x20, 1),
+        ];
+        assert_eq!(frames(&q).len(), 1);
+    }
+
+    #[test]
+    fn a_short_tap_is_seen_by_a_frame() {
+        // two taps of Space that came at once: each change a frame of its own
+        let down = msg(WM_KEYDOWN, 0x20, 1);
+        let up = msg(WM_KEYUP, 0x20, 3 << 30 | 1);
+        let char = msg(WM_CHAR, 0x20, 1);
+        assert_eq!(
+            frames(&[down, char, up, down, char, up]),
+            [
+                vec![WM_KEYDOWN, WM_CHAR],
+                vec![WM_KEYUP],
+                vec![WM_KEYDOWN, WM_CHAR],
+                vec![WM_KEYUP],
+            ]
+        );
     }
 
     #[test]
