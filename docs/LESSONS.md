@@ -833,3 +833,9 @@ From future_rust_cop's port (2026-11-24; the kit does not run there yet):
   our setup copies files, so empty folders are missing. `CreateFileA` makes a missing folder
   inside the game folder when it writes (`kernel32::inside`), and logs every file opened for
   writing, so a refused save shows in the log.
+- Start the game from the launcher with `win32::spawn::start`, not `std::process::Command`:
+  that hands every inheritable handle down (`CreateProcessW` with `bInheritHandles`), also
+  the ones the launcher's OpenGL driver opened (NVIDIA: events and the shader cache's files),
+  and the game keeps them until its own end, long after the launcher's. A POD player's
+  computer stopped with a blue screen whenever a game started by the launcher ended, never
+  when started directly (POD's issue #14; the handles were the one lasting difference).
