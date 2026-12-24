@@ -365,8 +365,54 @@ impl Gl {
             context,
             surface: &*self.surface,
             display,
+            counted: Counted::new(),
         }
     }
+
+    /// The program ends (`window::close_gl`): the GPU done with this context, then the context
+    /// deleted. On its thread, after the contexts sharing its surface.
+    pub fn close(self) {
+        end(&self.gl, self.context);
+    }
+}
+
+/// The GPU done with this thread's context, then the context deleted.
+fn end(gl: &glow::Context, context: PossiblyCurrentContext) {
+    use glutin::context::PossiblyCurrentGlContext;
+    unsafe { gl.finish() };
+    if let Err(e) = context.make_not_current() {
+        super::log!("warn: cannot give up a GL context: {e}");
+    }
+}
+
+/// The contexts made by `Gl::share` that are still there.
+static SHARING: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static SHARING_CV: std::sync::Condvar = std::sync::Condvar::new();
+
+/// One of `SHARING`, as long as it lives.
+struct Counted;
+
+impl Counted {
+    fn new() -> Counted {
+        *SHARING.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Counted
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        *SHARING.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        SHARING_CV.notify_all();
+    }
+}
+
+/// Wait until all contexts made by `Gl::share` are deleted, `most` at most; how many are left.
+pub fn wait_shared_closed(most: std::time::Duration) -> usize {
+    let n = SHARING.lock().unwrap_or_else(|e| e.into_inner());
+    *SHARING_CV
+        .wait_timeout_while(n, most, |n| *n > 0)
+        .unwrap_or_else(|e| e.into_inner())
+        .0
 }
 
 /// The two copies of rendered pictures for the present thread (texture, size; textures are
@@ -665,6 +711,8 @@ pub struct SharedParts {
     /// the window's surface: the Gl that made it lives as long as the window
     surface: *const Surface<WindowSurface>,
     display: glutin::display::Display,
+    /// after the context: counted until that is deleted
+    counted: Counted,
 }
 
 // the context is made current on the receiving thread only; the surface is the window's, which
@@ -684,6 +732,8 @@ pub struct Shared {
     swapped: Option<Fence>,
     /// framebuffers to copy pictures through (`stage`; framebuffers are not shared)
     pub copy_fbo: [glow::Framebuffer; 2],
+    /// after the context: counted until that is deleted
+    counted: Counted,
 }
 
 /// EGL and GLX let a window's surface be current in one thread at a time (EGL_BAD_ACCESS: the
@@ -758,11 +808,19 @@ impl SharedParts {
             vsync: if cfg!(windows) { 0 } else { u32::MAX },
             swapped: None,
             copy_fbo,
+            counted: self.counted,
         }
     }
 }
 
 impl Shared {
+    /// The program ends (`window::close_gl`): the GPU done with this context, then the context
+    /// deleted. On its thread.
+    pub fn close(self) {
+        end(&self.gl, self.context);
+        drop(self.counted);
+    }
+
     /// Draw `l` into the window and swap, once the GPU has done `fence` (the staged copy); the
     /// staged texture `slot`'s fence of being drawn goes to `DONE`.
     pub fn present(

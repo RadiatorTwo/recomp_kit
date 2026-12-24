@@ -159,6 +159,12 @@ fn wait_signal(
     }
 }
 
+/// The threads waiting for objects look again (whether they were ended: `end_other_threads`).
+pub(crate) fn wake_waiting() {
+    drop(objects());
+    SIGNAL.notify_all();
+}
+
 static NEXT_TID: AtomicU32 = AtomicU32::new(1);
 thread_local! {
     static TID: u32 = NEXT_TID.fetch_add(1, Ordering::Relaxed);
@@ -716,10 +722,52 @@ fn exit_process(c: &mut Cpu) -> u32 {
 /// Ends the process at once, without the libraries' clean-up: with our audio, gamepad, video
 /// and OpenGL threads killed mid-way, a driver's clean-up could wait forever for a lock one of
 /// them held (issue #7: "not responding" after the credits). Everything worth keeping is
-/// written before.
+/// written before. Only OpenGL is closed first, by our own threads (`window::close_gl`), with
+/// `END_MOST` as the limit.
 /// The log tells where a hang was: after "ending the process" it is inside Windows (a thread
 /// stuck in a driver keeps the process alive), before it in our saving.
 pub fn terminate(code: u32) -> ! {
+    std::thread::spawn(move || {
+        std::thread::sleep(END_MOST);
+        log!("warn: OpenGL did not close");
+        end_now(code)
+    });
+    super::window::close_gl();
+    // NVIDIA's driver gives a deleted context's GPU queues back only when its thread ends: this
+    // thread (the window's, as a rule) ends first, then the process
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThreadId, OpenThread, THREAD_SYNCHRONIZE, WaitForSingleObject,
+        };
+        let me = unsafe { OpenThread(THREAD_SYNCHRONIZE, 0, GetCurrentThreadId()) } as usize;
+        std::thread::spawn(move || {
+            unsafe { WaitForSingleObject(me as _, 1000) };
+            end_now(code)
+        });
+        end_thread()
+    }
+    #[cfg(not(windows))]
+    end_now(code)
+}
+
+/// The calling thread ends here, without going back through its callers (off Windows it only
+/// stops).
+pub fn end_thread() -> ! {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Threading::ExitThread(0)
+    }
+    #[cfg(not(windows))]
+    loop {
+        std::thread::park();
+    }
+}
+
+/// How long closing OpenGL may take before the process ends anyway (a driver that hangs).
+const END_MOST: Duration = Duration::from_secs(4);
+
+fn end_now(code: u32) -> ! {
     log!("ending the process");
     #[cfg(windows)]
     unsafe {
@@ -1730,6 +1778,10 @@ fn sleep(c: &mut Cpu) -> u32 {
     let low = super::my_thread().prio.load(Ordering::Relaxed) < 0;
     if ms == 0 && !super::others_running() && !low {
         std::thread::yield_now()
+    } else if ms >= 100 {
+        // long enough to be ended by TerminateThread meanwhile (POD's game thread, Sleep(5000)
+        // once the game is to quit: asleep, it kept its OpenGL context until the process ended)
+        super::my_thread().sleep(Duration::from_millis(ms as u64))
     } else {
         std::thread::sleep(Duration::from_millis(ms.max(1) as u64))
     }

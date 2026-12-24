@@ -69,13 +69,17 @@ pub fn run(g: &'static dyn Game) -> ! {
         std::process::exit(code);
     }
     // guest calls nest on the host stack like the original's: run on a thread with a large one
-    let code = std::thread::Builder::new()
+    let (runs, ended) = std::sync::mpsc::channel::<()>();
+    std::thread::Builder::new()
         .stack_size(256 << 20)
-        .spawn(start)
-        .unwrap()
-        .join()
+        .spawn(move || {
+            let _runs = runs;
+            platform::kernel32::terminate(start())
+        })
         .unwrap();
-    platform::kernel32::terminate(code);
+    // `terminate` ends the process; only a panic lets go of the channel
+    let _ = ended.recv();
+    std::process::exit(101)
 }
 
 fn start() -> u32 {

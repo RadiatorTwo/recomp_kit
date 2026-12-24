@@ -747,6 +747,9 @@ pub fn gl_here() -> bool {
     }
     let mut spare = SPARE.lock().unwrap();
     loop {
+        if CLOSING.load(Ordering::SeqCst) {
+            return false;
+        }
         if let Some(p) = spare.pop() {
             drop(spare);
             SHARED.set(Some(p.make_current()));
@@ -768,10 +771,63 @@ pub fn gl_ready_here() -> bool {
 /// The window's thread: one context sharing its own kept ready for another thread.
 fn keep_spare(gl: &Gl) {
     let mut spare = SPARE.lock().unwrap();
-    if spare.is_empty() {
+    if spare.is_empty() && !CLOSING.load(Ordering::SeqCst) {
         spare.push(gl.share());
         SPARE_CV.notify_all();
     }
+}
+
+/// The program is ending (`close_gl`): no new GL contexts, no more pictures.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
+/// Before the process ends (Windows): every OpenGL context deleted by its own thread once the
+/// GPU is done with it. TerminateProcess left them all to Windows (measured on NVIDIA: 9 GPU
+/// contexts and 6 hardware queues open), and its clean-up of a queue still in use was a blue
+/// screen (POD's issue #14: 0x119 with 0x3000, dxgkrnl's DestroyDxgProcess, dxgmms2's
+/// VidSchTerminateHwQueue; hardware-accelerated GPU scheduling). The game's other threads end
+/// here too. Waits a second at most for each step: a thread stuck in a driver keeps its own.
+pub fn close_gl() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if !cfg!(windows) || !WINDOW_UP.load(Ordering::Relaxed) {
+        return;
+    }
+    ONCE.call_once(|| {
+        {
+            // under the lock: the present thread looks at it before it waits
+            let _p = PRESENTER.lock().unwrap_or_else(|e| e.into_inner());
+            CLOSING.store(true, Ordering::SeqCst);
+            PRESENT_CV.notify_all();
+        }
+        super::without_turn(|| {
+            super::end_other_threads();
+            close_here();
+            // the window belongs to another thread, ended above: it closes its own
+            let until = std::time::Instant::now() + Duration::from_secs(1);
+            while WINDOW_UP.load(Ordering::Relaxed) && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+    });
+}
+
+/// The calling thread draws no more (it was ended, or the program ends): its GL context is
+/// deleted; the window's too when the program ends, after those sharing it.
+pub fn close_here() {
+    if let Some(s) = SHARED.take() {
+        s.close();
+    }
+    if !CLOSING.load(Ordering::SeqCst) || !on_main() {
+        return;
+    }
+    SPARE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let left = super::gl::wait_shared_closed(Duration::from_secs(1));
+    if left > 0 {
+        // the window's surface is still theirs
+        log!("warn: {left} GL contexts still in use at the end");
+    } else if let Some(gl) = try_with_host(|h| h.app.gl.take()).flatten() {
+        gl.close();
+    }
+    WINDOW_UP.store(false, Ordering::Relaxed);
 }
 
 /// The window's size as its thread drew last (for other threads).
@@ -873,6 +929,9 @@ fn present_later(job: Job) {
     while p.0.is_some() || p.1 {
         p = PRESENT_CV.wait(p).unwrap();
     }
+    if CLOSING.load(Ordering::SeqCst) {
+        return;
+    }
     p.0 = Some(job);
     PRESENT_CV.notify_all();
 }
@@ -937,6 +996,11 @@ fn present_loop(parts: super::gl::SharedParts) {
                 }
             }
             while p.0.is_none() {
+                if CLOSING.load(Ordering::SeqCst) {
+                    drop(p);
+                    sh.close();
+                    return;
+                }
                 p = PRESENT_CV.wait(p).unwrap();
             }
             p.1 = true;

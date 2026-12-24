@@ -266,6 +266,14 @@ White. Most apply to any game of that time. Add new ones here.
   goes instead.
 - Exit with TerminateProcess (`_exit` on Linux) after saving the registry: with audio, gamepad
   and GL threads killed mid-way a driver could hang in the DLLs' clean-up.
+- Before that TerminateProcess (Windows) delete every OpenGL context, each on its own thread after
+  glFinish, and let those threads end: NVIDIA's driver destroys a deleted context's GPU side only
+  when its thread ends. A process ended with them open leaves hardware queues in use to Windows
+  (POD's issue #14: a blue screen on exit, 0x119 with 0x3000, `VidSchTerminateHwQueue`, with GPU
+  scheduling on). `window::close_gl`, `kernel32::end_thread`. A thread ended by TerminateThread
+  must notice it in a long Sleep too. To check: cdb with breakpoints on win32u's
+  `NtGdiDdDDICreateContextVirtual`/`DestroyContext` and ntdll's `NtTerminateProcess`: as many
+  destroyed as made before the end.
 - ShowCursor keeps a counter; while hidden and focused, grab the cursor (confined, else locked).
 - COM QueryInterface adds a reference: Motorhead queries IDirectDrawSurface for a newer
   interface and releases the first one; without the reference its flip chain was gone
