@@ -963,6 +963,19 @@ fn turn_yield() {
     }
 }
 
+/// Sleep with the turn given away: for a hook that waits (guest threads run one at a time, a
+/// hook that slept with the turn would stop them all).
+pub fn pause(d: std::time::Duration) {
+    let held = HELD.get();
+    if held {
+        turn_give();
+    }
+    std::thread::sleep(d);
+    if held {
+        turn_take();
+    }
+}
+
 pub fn set_last_error(e: u32) {
     LAST_ERROR.set(e);
 }
