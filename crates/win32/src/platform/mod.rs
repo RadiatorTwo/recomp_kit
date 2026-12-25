@@ -13,6 +13,7 @@ pub mod bloom;
 pub mod cdaudio;
 pub mod cheats;
 pub mod cinepak;
+pub mod comctl;
 pub mod cursor;
 pub mod cxx_eh;
 pub mod d3d;
@@ -1421,6 +1422,8 @@ pub(crate) fn find_import(dll: &str, name: &str) -> Option<&'static Import> {
         "DINPUT.DLL" => &[dinput::IMPORTS],
         "MSS32.DLL" => &[miles::IMPORTS],
         "AVIFIL32.DLL" | "MSVFW32.DLL" => &[avi::IMPORTS, misc::IMPORTS],
+        "COMDLG32.DLL" => &[dialog::file::IMPORTS],
+        "COMCTL32.DLL" => &[comctl::IMPORTS, misc::IMPORTS],
         _ => &[misc::IMPORTS],
     };
     tables.iter().flat_map(|t| t.iter()).find(|i| i.0 == name)

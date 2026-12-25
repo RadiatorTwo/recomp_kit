@@ -6,6 +6,7 @@
 //! own controls (ids from `FIRST_OURS`), which it handles: the game's procedure never sees them.
 
 pub mod draw;
+pub mod file;
 pub mod font;
 pub mod template;
 
@@ -129,7 +130,14 @@ pub struct Dialog {
     drag: Option<usize>,
     /// what one of our controls asked for, done by the modal loop (outside the lock)
     then: Option<After>,
+    /// a dialog of the kit's own (the file dialogs): what a guest's dialog procedure would do
+    host: Option<Host>,
 }
+
+/// The procedure of one of the kit's own dialogs: called for each WM_COMMAND with the control's
+/// id and the notification's code, with the dialogs locked (it must not open another one). It
+/// ends the dialog by setting `result`.
+pub type Host = fn(&mut Dialog, u32, u32);
 
 /// The game's dialog extensions, if any.
 fn ext() -> Option<&'static dyn crate::game::DialogExt> {
@@ -330,6 +338,7 @@ impl Dialog {
             hot: None,
             drag: None,
             then: None,
+            host: None,
         }
     }
 
@@ -404,7 +413,9 @@ impl Dialog {
             _ => return,
         }
         let c = &self.controls[k];
-        if self.proc_ == 0 {
+        if self.host.is_some() {
+            out.push(self.command(k, 0));
+        } else if self.proc_ == 0 {
             // a message box or one of our own dialogs: a push button ends it (OK saves ours
             // first), check boxes only toggle
             if matches!(c.kind, Kind::Push { .. }) {
@@ -440,7 +451,12 @@ impl Dialog {
                         let t = c.text.trim().to_ascii_lowercase();
                         // Esc: the pause bar's "Resume Game" too (the original's
                         // buttons ignored Esc)
-                        c.id == 2 || t == "cancel" || t.starts_with("resume") || t == "no"
+                        // (a message box's No by its id: its text is the game's language)
+                        c.id == 2
+                            || t == "cancel"
+                            || t.starts_with("resume")
+                            || t == "no"
+                            || c.id == 7 && self.proc_ == 0 && self.template == 0
                     }
                     _ => false,
                 }
@@ -491,7 +507,7 @@ impl Dialog {
                     out.push(self.track_notify(k, 5)); // TB_THUMBTRACK
                 }
             }
-            0x201 => {
+            0x201 | 0x203 => {
                 // an open combo list takes the click
                 if let Some(k) = self.controls.iter().position(|c| c.drop_rect().is_some()) {
                     let r = self.controls[k].drop_rect().unwrap();
@@ -551,6 +567,9 @@ impl Dialog {
                         if row >= 0 && (row as usize) < items.len() {
                             *sel = row;
                             out.push(self.command(k, 1)); // LBN_SELCHANGE
+                            if m.msg == 0x203 {
+                                out.push(self.command(k, 2)); // LBN_DBLCLK
+                            }
                         }
                         self.focus = Some(k);
                     }
@@ -1114,13 +1133,17 @@ fn deliver(c: &mut Cpu, out: Vec<Notify>) {
                 n.lp
             );
         }
-        let proc_ = stack()
+        let (proc_, host) = stack()
             .dialogs
             .iter()
             .find(|d| d.hwnd == n.dialog)
-            .map(|d| d.proc_);
-        if let Some(p) = proc_.filter(|&p| p != 0) {
-            guest_call(c, p, &[n.dialog, n.msg, n.wp, n.lp]);
+            .map_or((0, None), |d| (d.proc_, d.host));
+        if proc_ != 0 {
+            guest_call(c, proc_, &[n.dialog, n.msg, n.wp, n.lp]);
+        } else if let (Some(h), WM_COMMAND) = (host, n.msg) {
+            if let Some(d) = stack().dialogs.iter_mut().find(|d| d.hwnd == n.dialog) {
+                h(d, n.wp & 0xffff, n.wp >> 16);
+            }
         }
         stack().dirty = true;
     }
@@ -1139,7 +1162,29 @@ fn redraw() {
 }
 
 fn is_input(msg: u32) -> bool {
-    (0x100..=0x109).contains(&msg) || (0x200..=0x20e).contains(&msg)
+    user32::is_dialog_input(msg)
+}
+
+/// A dialog's modal loop off the window's thread: the input comes to it by way of that thread
+/// (`user32::dialog_off_thread`) as long as this lives.
+struct OffThread(bool);
+
+impl OffThread {
+    fn new() -> OffThread {
+        let off = !super::window::on_main();
+        if off {
+            user32::dialog_off_thread(true);
+        }
+        OffThread(off)
+    }
+}
+
+impl Drop for OffThread {
+    fn drop(&mut self) {
+        if self.0 {
+            user32::dialog_off_thread(false);
+        }
+    }
 }
 
 /// Show a dialog and run it until it ends; returns its result.
@@ -1147,7 +1192,10 @@ fn run(c: &mut Cpu, mut d: Dialog, param: u32) -> u32 {
     let hwnd = d.hwnd;
     let first = d.controls.first().map_or(0, |c| c.hwnd);
     let proc_ = d.proc_;
-    d.focus = d.controls.iter().position(|c| c.interactive());
+    let off = OffThread::new();
+    if d.focus.is_none() {
+        d.focus = d.controls.iter().position(|c| c.interactive());
+    }
     stack().dialogs.push(d);
     if proc_ != 0 {
         guest_call(c, proc_, &[hwnd, WM_INITDIALOG, first, param]);
@@ -1201,7 +1249,13 @@ fn run(c: &mut Cpu, mut d: Dialog, param: u32) -> u32 {
             }
             None => {}
         }
-        if let Some(m) = user32::next_message(c, Duration::from_millis(10)) {
+        let wait = Duration::from_millis(10);
+        let next = if off.0 {
+            user32::next_dialog_message(wait)
+        } else {
+            user32::next_message(c, wait)
+        };
+        if let Some(m) = next {
             if is_input(m.msg) {
                 let mut out = Vec::new();
                 if let Some(top) = stack().dialogs.last_mut() {
@@ -1389,6 +1443,25 @@ fn show(c: &mut Cpu, tid: u32, t: Template, proc_: u32, param: u32) -> u32 {
     run(c, Dialog::new(hwnd, tid, proc_, &t), param)
 }
 
+/// Build one of the kit's own dialogs from `t`, let `prepare` fill it in and run it with `host`
+/// as its procedure until that sets the result.
+fn show_host(c: &mut Cpu, t: Template, host: Host, prepare: impl FnOnce(&mut Dialog)) -> u32 {
+    let hwnd = {
+        let mut s = stack();
+        s.serial = s.serial.wrapping_add(1);
+        0x00da_0000 | (s.serial & 0xff) << 8
+    };
+    let mut d = Dialog::new(hwnd, 0, 0, &t);
+    d.host = Some(host);
+    prepare(&mut d);
+    run(c, d, 0)
+}
+
+/// A word of the kit's own dialogs in the game's language (`Game::text`).
+fn word(english: &'static str) -> &'static str {
+    crate::game::game().text(english)
+}
+
 fn end_dialog(c: &mut Cpu) -> u32 {
     let (h, r) = (arg(c, 0), arg(c, 1));
     with(h, |d, _| d.result = Some(r)).is_some() as u32
@@ -1458,6 +1531,12 @@ fn message_box(c: &mut Cpu) -> u32 {
         arg(c, 3),
     );
     log!("MessageBox [{title}] {text}");
+    message(c, &text, title, kind)
+}
+
+/// A message box (MessageBoxA's kinds of buttons, their words in the game's language); returns
+/// the id of the button chosen.
+pub fn message(c: &mut Cpu, text: &str, title: String, kind: u32) -> u32 {
     let buttons: &[(&str, u32)] = match kind & 0xf {
         1 => &[("OK", 1), ("Cancel", 2)],
         2 => &[("Abort", 3), ("Retry", 4), ("Ignore", 5)],
@@ -1498,7 +1577,7 @@ fn message_box(c: &mut Cpu) -> u32 {
         items.push(Item {
             class: Class::Button,
             id,
-            text: t.into(),
+            text: word(t).into(),
             style: WS_VISIBLE | (k == 0) as u32,
             ex_style: 0,
             rect: [bx + 56 * k as i32, th + 18, 50, 14],

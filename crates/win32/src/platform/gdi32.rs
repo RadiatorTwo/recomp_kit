@@ -1001,6 +1001,7 @@ fn realize_palette(c: &mut Cpu) -> u32 {
     if changed != 0 {
         super::ddraw::system_palette_changed();
         super::cursor::palette_changed();
+        super::comctl::touch();
     }
     changed
 }

@@ -129,13 +129,6 @@ fn shell_execute(c: &mut Cpu) -> u32 {
     }
 }
 
-/// GetOpenFileNameA: no file dialog; as if the player cancelled (Recoil's launcher window,
-/// which is skipped, has one).
-fn get_open_file_name(_: &mut Cpu) -> u32 {
-    super::log!("GetOpenFileNameA: no file dialog, cancelled");
-    0
-}
-
 /// WSAStartup(version, WSADATA*): Winsock 2.2. Recoil only reads the version and
 /// description; network play is DirectPlay (`dplay.rs`).
 fn wsa_startup(c: &mut Cpu) -> u32 {
@@ -258,7 +251,6 @@ pub const IMPORTS: &[Import] = &[
     ("#17", 0, ret0), // InitCommonControls
     ("FindExecutableA", 3, find_executable),
     ("ShellExecuteA", 6, shell_execute),
-    ("GetOpenFileNameA", 1, get_open_file_name),
     ("WSAStartup", 2, wsa_startup),
     ("WSACleanup", 0, ret0),
     ("WSAGetLastError", 0, wsa_get_last_error),

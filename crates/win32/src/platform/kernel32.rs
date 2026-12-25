@@ -1945,7 +1945,7 @@ fn file_time(t: std::time::SystemTime) -> u64 {
 }
 
 /// `*` and `?` matched without case; `*.*` matches every name.
-fn wildcard(mask: &str, name: &str) -> bool {
+pub(super) fn wildcard(mask: &str, name: &str) -> bool {
     fn go(m: &[u8], n: &[u8]) -> bool {
         match (m.first(), n.first()) {
             (None, None) => true,

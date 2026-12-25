@@ -108,6 +108,47 @@ pub fn main_window() -> u32 {
     st().main
 }
 
+/// What a window's panel is drawn from (`comctl`).
+pub struct Info {
+    pub rect: [i32; 4],
+    pub shown: bool,
+    pub title: String,
+}
+
+pub fn info(hwnd: u32) -> Option<Info> {
+    st().wins.get(&hwnd).map(|w| Info {
+        rect: w.rect,
+        shown: w.shown,
+        title: w.title.clone(),
+    })
+}
+
+/// A window without a procedure of the game's, shown: a control of ours (`comctl`'s toolbar).
+pub fn create_control(class: &str, parent: u32, id: u32, style: u32, rect: [i32; 4]) -> u32 {
+    let mut s = st();
+    s.next += 4;
+    let hwnd = s.next;
+    s.wins.insert(
+        hwnd,
+        Win {
+            proc_: 0,
+            style,
+            exstyle: 0,
+            rect,
+            title: String::new(),
+            user: 0,
+            id,
+            shown: true,
+            dirty: false,
+            class: class.to_string(),
+            parent,
+            extra: BTreeMap::new(),
+            props: BTreeMap::new(),
+        },
+    );
+    hwnd
+}
+
 /// The main window's client rectangle on the desktop.
 pub fn main_rect() -> [i32; 4] {
     let s = st();
@@ -127,6 +168,9 @@ fn trace_msg() -> bool {
 pub fn send(c: &mut Cpu, hwnd: u32, msg: u32, wp: u32, lp: u32) -> u32 {
     if dialog::owns(hwnd) {
         return dialog::send(c, hwnd, msg, wp, lp);
+    }
+    if let Some(r) = super::comctl::message(c, hwnd, msg, wp, lp) {
+        return r;
     }
     let proc_ = st().wins.get(&hwnd).map(|w| w.proc_);
     if trace_msg() {
@@ -203,6 +247,7 @@ fn poll(wait: Duration) {
         std::sync::atomic::Ordering::Relaxed,
     );
     super::ddraw::show_pending();
+    super::comctl::refresh();
     window::pump(wait);
     super::cdaudio::poll();
     let mut guard = st();
@@ -255,6 +300,13 @@ fn poll(wait: Duration) {
             }
             Input::Move(x, y) => {
                 s.mouse = (x, y);
+                // over a tool window's panel: its messages, not the main window's
+                if let Some(ms) = super::comctl::mouse(x, y, super::comctl::Mouse::Move) {
+                    for m in ms {
+                        push_move(&mut s.queue, m);
+                    }
+                    continue;
+                }
                 push_move(
                     &mut s.queue,
                     m(
@@ -265,6 +317,16 @@ fn poll(wait: Duration) {
                 );
             }
             Input::Button(b, down) => {
+                let (x, y) = s.mouse;
+                let what = if down {
+                    super::comctl::Mouse::Down(b)
+                } else {
+                    super::comctl::Mouse::Up(b)
+                };
+                if let Some(ms) = super::comctl::mouse(x, y, what) {
+                    s.queue.extend(ms);
+                    continue;
+                }
                 super::dinput::button(b, down);
                 let vk = [1u8, 2, 4, 5, 6][b as usize];
                 let k = &mut s.keys[vk as usize];
@@ -283,8 +345,11 @@ fn poll(wait: Duration) {
                 ));
             }
             Input::Wheel(n) => {
-                super::dinput::wheel(n);
                 let (x, y) = s.mouse;
+                if super::comctl::mouse(x, y, super::comctl::Mouse::Wheel(n)).is_some() {
+                    continue;
+                }
+                super::dinput::wheel(n);
                 s.queue.push_back(m(
                     WM_MOUSEWHEEL,
                     buttons(&s.keys) | ((n * 120) as u32) << 16,
@@ -424,6 +489,39 @@ fn buttons(keys: &[u8; 256]) -> u32 {
         | ((keys[6] >> 7) as u32) << 6
 }
 
+/// Dialogs open that another thread than the window's runs (Granny opens its file dialogs
+/// from the thread its scenes run in, while the window's thread goes on taking messages).
+static DIALOG_THREADS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The input the window's thread took from the queue while such a dialog is open: the
+/// dialog's, not the game's.
+static DIALOG_INPUT: Mutex<VecDeque<Msg>> = Mutex::new(VecDeque::new());
+
+/// Keys and the mouse (what a modal dialog takes for itself).
+pub fn is_dialog_input(msg: u32) -> bool {
+    (0x100..=0x109).contains(&msg) || (0x200..=0x20e).contains(&msg)
+}
+
+/// A dialog that another thread than the window's runs opens (`open`) or ends: while one is
+/// open, the input goes to `next_dialog_message` instead of the game.
+pub fn dialog_off_thread(open: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if open {
+        DIALOG_THREADS.fetch_add(1, Relaxed);
+    } else if DIALOG_THREADS.fetch_sub(1, Relaxed) == 1 {
+        DIALOG_INPUT.lock().unwrap().clear();
+    }
+}
+
+/// The next input for a dialog run off the window's thread, waiting up to `wait` for it.
+pub fn next_dialog_message(wait: Duration) -> Option<Msg> {
+    let m = DIALOG_INPUT.lock().unwrap().pop_front();
+    if m.is_none() {
+        std::thread::sleep(wait);
+    }
+    m
+}
+
 /// The next message for this thread, waiting up to `wait` for one (modal loops).
 pub fn next_message(c: &mut Cpu, wait: Duration) -> Option<Msg> {
     poll(Duration::ZERO);
@@ -440,6 +538,9 @@ fn take_hooked(c: &mut Cpu, min: u32, max: u32, remove: bool) -> Option<Msg> {
         let m = take_msg(min, max, remove)?;
         if !remove {
             return Some(m);
+        }
+        if let Some(lp) = set_cursor_lparam(m.msg) {
+            send(c, m.hwnd, WM_SETCURSOR, m.hwnd, lp);
         }
         // which hooks get it, with which key: the game decides (default: key messages)
         let game = crate::game::game();
@@ -465,6 +566,17 @@ fn take_hooked(c: &mut Cpu, min: u32, max: u32, remove: bool) -> Option<Msg> {
             return Some(m);
         }
     }
+}
+
+const WM_SETCURSOR: u32 = 0x20;
+const HTCLIENT: u32 = 1;
+
+/// WM_SETCURSOR's lParam for a mouse message taken from the queue (the hit test in the low
+/// word, the message in the high one), none for any other message. Windows sends it to the
+/// window before each mouse message: a game that sets its own pointer there (Granny, whose
+/// animated pointer is set nowhere else) has none without it. Our window is all client area.
+fn set_cursor_lparam(msg: u32) -> Option<u32> {
+    (WM_MOUSEMOVE..=0x209).contains(&msg).then_some(HTCLIENT | msg << 16)
 }
 
 fn is_keyboard_hook_message(msg: u32) -> bool {
@@ -499,6 +611,18 @@ fn take_msg(min: u32, max: u32, remove: bool) -> Option<Msg> {
         return None;
     }
     let mut s = st();
+    // a dialog another thread runs takes the input (in Windows its window has the focus)
+    if DIALOG_THREADS.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        let main = s.main;
+        let mut d = DIALOG_INPUT.lock().unwrap();
+        s.queue.retain(|m| {
+            let input = is_dialog_input(m.msg) || m.msg == WM_CLOSE && m.hwnd == main;
+            if input {
+                d.push_back(*m);
+            }
+            !input
+        });
+    }
     let Some(k) = s.queue.iter().position(|m| wanted(m.msg)) else {
         // WM_PAINT is not queued: it comes when nothing else is waiting
         let h = s
@@ -736,6 +860,7 @@ fn create_window_ex(c: &mut Cpu) -> u32 {
             props: BTreeMap::new(),
         };
         s.wins.insert(hwnd, win);
+        super::comctl::created(hwnd, &class, a[8], a[9]);
         let first = becomes_main(s.main, a[8], a[3]);
         if first {
             s.main = hwnd;
@@ -823,8 +948,12 @@ fn destroy(c: &mut Cpu, hwnd: u32) {
     send(c, hwnd, WM_DESTROY, 0, 0);
     // the last message a window gets: MFC posts WM_QUIT here when its main window goes
     send(c, hwnd, WM_NCDESTROY, 0, 0);
+    let controls = super::comctl::destroyed(hwnd);
     let mut s = st();
     s.wins.remove(&hwnd);
+    for k in controls {
+        s.wins.remove(&k);
+    }
     s.timers.retain(|t| t.hwnd != hwnd);
 }
 
@@ -855,7 +984,13 @@ fn show_window(c: &mut Cpu) -> u32 {
     let was = st().wins.get(&h).is_some_and(|w| w.shown);
     if cmd != 0 {
         show(c, h);
+    } else if h != main_window() {
+        // SW_HIDE: a tool window's panel goes (the main window is the screen: it stays)
+        if let Some(w) = st().wins.get_mut(&h) {
+            w.shown = false;
+        }
     }
+    super::comctl::touch();
     was as u32
 }
 
@@ -937,6 +1072,7 @@ fn set_pos(h: u32, x: i32, y: i32, w: i32, hh: i32, flags: u32) -> u32 {
         };
         win.rect = [nx, ny, nx + nw, ny + nh];
     }
+    super::comctl::touch();
     1
 }
 
@@ -2171,6 +2307,15 @@ mod tests {
         // after the release a new press is queued, not folded
         q.push_back(msg(WM_KEYUP, 0x41, 0xc01e_0001));
         assert!(!fold_repeat(&mut q, WM_KEYDOWN, 0x41));
+    }
+
+    #[test]
+    fn a_mouse_message_asks_for_the_cursor_first() {
+        // WM_MOUSEMOVE and WM_LBUTTONDOWN over the client area; no key, no timer
+        assert_eq!(super::set_cursor_lparam(0x200), Some(0x0200_0001));
+        assert_eq!(super::set_cursor_lparam(0x201), Some(0x0201_0001));
+        assert_eq!(super::set_cursor_lparam(0x100), None);
+        assert_eq!(super::set_cursor_lparam(0x113), None);
     }
 
     #[test]

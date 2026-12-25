@@ -238,6 +238,13 @@ pub trait Game: Sync {
         PadStart::Escape
     }
 
+    /// A word of the kit's own dialogs (a message box's "Yes", "No", "Cancel"; the file
+    /// dialogs' "Open", "Save As", "Save", "File name:", "This file already exists. Replace
+    /// it?") in the game's language. The English word as it is unless the game translates it.
+    fn text(&self, english: &'static str) -> &'static str {
+        english
+    }
+
     /// The colours of our overlays: the game's dialogs, the settings menu (F10), the menu bar.
     fn palette(&self) -> Palette {
         Palette::BLUE

@@ -884,3 +884,12 @@ From future_rust_cop's port (2026-11-24; the kit does not run there yet):
   Read to the 512th, the cases behind were never decoded and the game ended with "call to
   unknown address" well into its first scene. A jump table ends at the first word that is no
   code address or at decoded code; `discover::MAX_TABLE` only bounds a run of such words.
+- A game can build a window of its own from COMCTL32's controls: Granny's inventory is one
+  (a SysListView32 of icons, a toolbar from `CreateToolbarEx`, an image list filled with
+  `ImageList_ReplaceIcon`). Missing, the first click on the inventory ends the game ("import
+  ... not implemented"). `platform::comctl` keeps the controls and draws their window as a
+  panel over the picture (`window::set_panel`, under the overlays); clicks become NM_CLICK,
+  NM_RCLICK and WM_COMMAND, a toolbar button's name is asked with TTN_NEEDTEXT.
+- A game may read Escape as a character (WM_CHAR 0x1b), not as a key: in `--input` a scripted
+  `Escape` is the key alone and skips nothing, `char@1b` does (Granny's logos and intro: the
+  menu after 15 s instead of 72). Skip intros in scripted runs, do not wait them out.

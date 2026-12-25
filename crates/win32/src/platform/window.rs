@@ -54,6 +54,8 @@ struct App {
     early: Option<(Vec<u32>, u32, u32)>,
     /// the overlay changed since the last screenshot
     overlay_changed: bool,
+    /// an overlay is shown (a menu, a dialog): the panel (`set_panel`) waits under it
+    overlay_up: bool,
     /// the picture shown came too soon after the last screenshot: shot when it stays
     unshot: bool,
     cursor: PhysicalPosition<f64>,
@@ -94,6 +96,22 @@ static PENDING: Mutex<Option<(Vec<u32>, u32, u32)>> = Mutex::new(None);
 /// A video frame to show (0RGB pixels, w x h) or None, shown at the main thread's next pump.
 type VideoFrame = Option<(Vec<u32>, u32, u32)>;
 static VIDEO: Mutex<Option<VideoFrame>> = Mutex::new(None);
+
+/// An overlay set by another thread than the window's (`set_overlay`), shown at the next pump.
+#[allow(clippy::type_complexity)]
+static OVERLAY: Mutex<Option<Option<(Vec<u32>, u32, u32)>>> = Mutex::new(None);
+
+/// A game's tool window drawn as a panel (`comctl`; ARGB, `dialog::OV_W` x `OV_H`): it shows
+/// while no overlay (a menu, a dialog) is up. `PANEL_NEW`: changed, shown at the next pump.
+static PANEL: Mutex<Option<Vec<u32>>> = Mutex::new(None);
+static PANEL_NEW: AtomicBool = AtomicBool::new(false);
+
+/// Show `px` (ARGB, `dialog::OV_W` x `OV_H`) over the game's frames wherever no overlay is, from
+/// the next pump on; `None` takes it away.
+pub fn set_panel(px: Option<Vec<u32>>) {
+    *PANEL.lock().unwrap() = px;
+    PANEL_NEW.store(true, Ordering::Relaxed);
+}
 
 /// The game hides the cursor (ShowCursor); applied at the next pump.
 static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -198,6 +216,7 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> R {
                     input: VecDeque::new(),
                     early: None,
                     overlay_changed: false,
+                    overlay_up: false,
                     unshot: false,
                     cursor: PhysicalPosition::new(0.0, 0.0),
                     alt: false,
@@ -246,6 +265,12 @@ pub fn pump(wait: Duration) {
                 gl.video(v.as_ref().map(|(px, w, hh)| (&px[..], *w, *hh)));
                 h.app.draw();
             }
+        }
+        if let Some(o) = OVERLAY.lock().unwrap().take() {
+            h.app.show_overlay(o.as_ref().map(|(px, w, hh)| (&px[..], *w, *hh)));
+        }
+        if PANEL_NEW.swap(false, Ordering::Relaxed) && !h.app.overlay_up {
+            h.app.show_overlay(None);
         }
         let _ = h.event_loop.pump_app_events(Some(wait), &mut h.app);
         // a title screen held for seconds after a burst of pictures: shot now
@@ -322,11 +347,9 @@ pub fn pump(wait: Duration) {
         }
         drop(start);
         h.app.pad_focus = step.focus;
-        if let (Some(o), Some(gl)) = (step.overlay, &mut h.app.gl) {
+        if let Some(o) = step.overlay {
             let (w, hh) = (super::dialog::OV_W as u32, super::dialog::OV_H as u32);
-            gl.overlay(o.as_ref().map(|px| (&px[..], w, hh)));
-            h.app.overlay_changed = true;
-            h.app.draw();
+            h.app.show_overlay(o.as_ref().map(|px| (&px[..], w, hh)));
         }
         h.app.catch_cursor();
     });
@@ -1192,14 +1215,14 @@ fn png(pixels: &[u32], w: u32, h: u32) -> Vec<u8> {
 /// removes it.
 pub fn set_overlay(overlay: Option<(Vec<u32>, u32, u32)>) {
     if !on_main() {
+        // a dialog another thread of the game opened (Granny's load and save): at the next pump
+        *OVERLAY.lock().unwrap() = Some(overlay);
         return;
     }
+    *OVERLAY.lock().unwrap() = None;
     with_host(|h| {
-        if let Some(gl) = &mut h.app.gl {
-            gl.overlay(overlay.as_ref().map(|(px, w, hh)| (&px[..], *w, *hh)));
-            h.app.overlay_changed = true;
-            h.app.draw();
-        }
+        h.app
+            .show_overlay(overlay.as_ref().map(|(px, w, hh)| (&px[..], *w, *hh)))
     });
 }
 
@@ -1664,12 +1687,21 @@ impl App {
 
     /// The overlay (ARGB, `dialog::OV_W` x `OV_H`), drawn at once.
     fn set_overlay(&mut self, px: Option<Vec<u32>>) {
-        if let Some(gl) = &mut self.gl {
-            let (w, h) = (super::dialog::OV_W as u32, super::dialog::OV_H as u32);
-            gl.overlay(px.as_ref().map(|p| (&p[..], w, h)));
-            self.overlay_changed = true;
-            self.draw();
-        }
+        let (w, h) = (super::dialog::OV_W as u32, super::dialog::OV_H as u32);
+        self.show_overlay(px.as_ref().map(|p| (&p[..], w, h)));
+    }
+
+    /// The picture over the game's frames (ARGB, w x h), drawn at once: the overlay, or while
+    /// there is none the panel of a game's tool window (`set_panel`).
+    fn show_overlay(&mut self, overlay: Option<(&[u32], u32, u32)>) {
+        self.overlay_up = overlay.is_some();
+        let Some(gl) = &mut self.gl else { return };
+        let (w, h) = (super::dialog::OV_W as u32, super::dialog::OV_H as u32);
+        let panel = PANEL.lock().unwrap();
+        gl.overlay(overlay.or(panel.as_ref().map(|p| (&p[..], w, h))));
+        drop(panel);
+        self.overlay_changed = true;
+        self.draw();
     }
 
     fn frame(&mut self, px: &[u32], w: u32, h: u32) {
@@ -1785,9 +1817,12 @@ impl App {
     fn catch_cursor(&mut self) {
         let Some(win) = &self.window else { return };
         // a scripted run (--input, tests) leaves the user's mouse free
-        // the settings menu takes the mouse
-        let hidden =
-            self.focused && CURSOR_HIDDEN.load(Ordering::Relaxed) && self.options.is_none();
+        // the settings menu takes the mouse, and so does a dialog of ours: the game draws no
+        // pointer of its own while one is open (it waits for the dialog)
+        let hidden = self.focused
+            && CURSOR_HIDDEN.load(Ordering::Relaxed)
+            && self.options.is_none()
+            && !super::dialog::any_open();
         let catch = hidden && !CURSOR_DRAWN.load(Ordering::Relaxed) && script_text().is_empty();
         // hidden while a gamepad chooses in the menu too (`menupad`)
         let hide = hidden || self.focused && self.pad_focus;

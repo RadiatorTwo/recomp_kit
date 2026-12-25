@@ -23,9 +23,9 @@ enum Colors {
 
 /// An icon or cursor as CreateIconIndirect copied it from its bitmaps.
 #[derive(Clone, Debug, PartialEq)]
-struct Icon {
-    w: u32,
-    h: u32,
+pub struct Icon {
+    pub w: u32,
+    pub h: u32,
     hot: (u32, u32),
     /// the AND mask, a pixel each: the screen shows through
     clear: Vec<bool>,
@@ -98,7 +98,7 @@ impl Icon {
 
     /// The icon as RGBA bytes with the screen's palette (256 times 0RGB). Where a mono cursor
     /// would invert the screen it is black: a system cursor has no inverting pixels.
-    fn rgba(&self, palette: &[u32]) -> Vec<u8> {
+    pub fn rgba(&self, palette: &[u32]) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.clear.len() * 4);
         for (k, &clear) in self.clear.iter().enumerate() {
             let rgb = match &self.colors {
@@ -158,6 +158,11 @@ pub fn create_icon_indirect(c: &mut Cpu) -> u32 {
     let h = NEXT.fetch_add(4, Ordering::Relaxed);
     icons().insert(h, icon);
     h
+}
+
+/// A copy of an icon (an image list keeps one: the game destroys its icon afterwards).
+pub fn copy(h: u32) -> Option<Icon> {
+    icons().get(&h).cloned()
 }
 
 /// DestroyIcon(icon) and DestroyCursor(cursor).

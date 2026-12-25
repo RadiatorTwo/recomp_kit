@@ -1,7 +1,7 @@
 //! Drawing dialogs into an ARGB overlay, in the style of the game's menu: dark blue panels,
 //! light blue outlines, pale text.
 
-use super::font::{FIRST, GLYPHS};
+use super::font::{FIRST, GLYPHS, LATIN};
 use super::{Control, Dialog, Kind, OV_H, OV_W, ROW};
 
 
@@ -10,14 +10,24 @@ fn pal() -> crate::game::Palette {
     crate::game::game().palette()
 }
 
-struct Canvas {
-    px: Vec<u32>,
+/// An overlay's pixels (ARGB, OV_W x OV_H) to draw on: the dialogs here, a game's tool window
+/// (`comctl`).
+pub struct Canvas {
+    pub px: Vec<u32>,
     /// x0 y0 x1 y1: drawing stays inside
-    clip: [i32; 4],
+    pub clip: [i32; 4],
 }
 
 impl Canvas {
-    fn put(&mut self, x: i32, y: i32, c: u32) {
+    /// An empty overlay: the game's picture shows through everywhere.
+    pub fn new() -> Canvas {
+        Canvas {
+            px: vec![0; (OV_W * OV_H) as usize],
+            clip: [0, 0, OV_W, OV_H],
+        }
+    }
+
+    pub fn put(&mut self, x: i32, y: i32, c: u32) {
         let k = self.clip;
         if x >= k[0] && x < k[2] && y >= k[1] && y < k[3] {
             let p = &mut self.px[(y * OV_W + x) as usize];
@@ -25,7 +35,7 @@ impl Canvas {
         }
     }
 
-    fn fill(&mut self, r: [i32; 4], c: u32) {
+    pub fn fill(&mut self, r: [i32; 4], c: u32) {
         for y in r[1]..r[3] {
             for x in r[0]..r[2] {
                 self.put(x, y, c);
@@ -33,7 +43,7 @@ impl Canvas {
         }
     }
 
-    fn frame(&mut self, r: [i32; 4], c: u32) {
+    pub fn frame(&mut self, r: [i32; 4], c: u32) {
         self.fill([r[0], r[1], r[2], r[1] + 1], c);
         self.fill([r[0], r[3] - 1, r[2], r[3]], c);
         self.fill([r[0], r[1] + 1, r[0] + 1, r[3] - 1], c);
@@ -41,7 +51,7 @@ impl Canvas {
     }
 
     /// Text with its top left at (x, y), clipped to `r`.
-    fn text(&mut self, x: i32, y: i32, s: &str, c: u32, r: [i32; 4]) {
+    pub fn text(&mut self, x: i32, y: i32, s: &str, c: u32, r: [i32; 4]) {
         let keep = self.clip;
         self.clip = [
             r[0].max(keep[0]),
@@ -68,7 +78,7 @@ impl Canvas {
     }
 
     /// Text placed in a rectangle: `align` 0 left, 1 centred, 2 right; vertically centred.
-    fn label(&mut self, r: [i32; 4], s: &str, c: u32, align: u8) {
+    pub fn label(&mut self, r: [i32; 4], s: &str, c: u32, align: u8) {
         let w = text_width(s);
         let x = match align {
             1 => (r[0] + r[2] - w) / 2,
@@ -96,8 +106,13 @@ fn over(p: u32, c: u32) -> u32 {
 
 /// A character's glyph, its first column and width (None: blank, e.g. a space).
 pub fn glyph(ch: char) -> Option<(&'static [u8; 8], i32, i32)> {
-    let ch = if ch.is_ascii() { ch } else { '?' };
-    let g = GLYPHS.get((ch as u8).checked_sub(FIRST)? as usize)?;
+    let g = match LATIN.iter().find(|l| l.0 == ch) {
+        Some(l) => &l.1,
+        None => {
+            let ch = if ch.is_ascii() { ch } else { '?' };
+            GLYPHS.get((ch as u8).checked_sub(FIRST)? as usize)?
+        }
+    };
     let cols = g.iter().fold(0u8, |a, &b| a | b);
     if cols == 0 {
         return None;
@@ -165,7 +180,7 @@ fn grown(r: [i32; 4], w: i32, align: u8, outer: [i32; 4]) -> [i32; 4] {
     ]
 }
 
-fn inset(r: [i32; 4], d: i32) -> [i32; 4] {
+pub fn inset(r: [i32; 4], d: i32) -> [i32; 4] {
     [r[0] + d, r[1] + d, r[2] - d, r[3] - d]
 }
 
@@ -378,10 +393,7 @@ fn dialog(cv: &mut Canvas, d: &Dialog, above: bool) {
 
 /// All open dialogs, the topmost last, as ARGB pixels of OV_W x OV_H.
 pub fn render(dialogs: &[Dialog]) -> Vec<u32> {
-    let mut cv = Canvas {
-        px: vec![0; (OV_W * OV_H) as usize],
-        clip: [0, 0, OV_W, OV_H],
-    };
+    let mut cv = Canvas::new();
     for (k, d) in dialogs.iter().enumerate() {
         dialog(&mut cv, d, k > 0);
     }
