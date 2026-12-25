@@ -814,13 +814,25 @@ the game's program. `launcher::Plain` is egui's own look, for a port that has no
   under full scale. Without it, loud CD tracks (Ultim@te Race Pro's reaches full scale) with
   the game's sounds on top were cut off hard and crackled.
 - An InstallShield 3 installer (`DATA.Z`, each file packed with PKWARE DCL "implode"):
-  `Identity::z_archive` names it on the CD, setup installs its files flat into the game
+  `Identity::z_archive` names it on the CD (below the edition's folder), setup installs its files flat into the game
   folder (`isz.rs`; `rtools isz <archive>` lists it, `rtools iso <image> --cat <path>` prints
   one file of an image).
-- Several CDs: `Identity::discs` (their volume labels in order). Setup finds the other images
-  from the first (`setup::find_discs`: next to it and in its sibling folders, by label), the
-  launcher lists them and keeps their paths (`disc1=` ... in `launcher.cfg`,
-  `setup::saved_images`). The big data can stay in the images (`Game::mounts`, section 4).
+- Several CDs: `Identity::editions`, one `Edition` with the CDs' volume labels in order. Setup
+  finds the other images from the first (`setup::find_discs`: next to it and in its sibling
+  folders, by label), the launcher lists them and keeps their paths (`disc1=` ... in
+  `launcher.cfg`, `setup::saved_images`). The big data can stay in the images (`Game::mounts`,
+  section 4).
+- Editions (Granny's German CDs and the English "Dementia": other labels, another folder on
+  the CDs, another build of the EXE): an `Edition` each (name, title, the names of its EXE's
+  versions, labels, `cd_dir`). One is installed at a time. `setup::edition()` is the one the
+  saved images are, else the installed one, else the first; `z_archive` and `Target::Disc`
+  paths are below its `cd_dir`. When the image of CD 1 is another edition's than the installed
+  EXE, `setup::change_edition` (at every start) moves the installed one's files into
+  `aside-<name>` in the game folder (the player's files never over one another; nothing is
+  deleted but the compiled code), installs the other from its archive and brings its saves
+  back. The launcher changes over when the player chooses a CD of another edition and shows
+  `Edition::title`; `Game::text` can ask `setup::edition().name` for the language. The other
+  EXE's map: `rtools vermatch` (LESSONS).
 
 ## 10. Difference test and release
 

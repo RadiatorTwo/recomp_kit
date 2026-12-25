@@ -849,7 +849,11 @@ From future_rust_cop's port (2026-11-24; the kit does not run there yet):
 - Another build of the same game (not just linked again: nine months earlier, functions
   changed, in the same link order): `rtools vermatch` pairs functions (equal, then by what
   aligned instructions call and use, then the gaps between pairs in link order by
-  similarity) and takes pairs found by hand (`--pairs`, arrays with a length). Data addresses
+  similarity) and takes pairs found by hand (`--pairs`, arrays with a length). A function
+  reached only through a pointer (Granny's hooked ones: `--seeds` reported all of them "not
+  found") is in neither EXE's functions from the entry point: a pair by hand is looked for on
+  both sides. Finding the other address: the first bytes with addresses masked out, or the
+  delta of the paired functions around it. Data addresses
   from its votes can be a field off: check each one a hook uses. Enable hooks per version
   only after checking the function there (`ver::name`).
 - Two builds of one game from one compiler (POD's 3dfx build and its MMX build, 85% of the

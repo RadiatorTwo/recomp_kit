@@ -20,7 +20,7 @@ use crate::iso::Iso;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-use crate::game::id;
+use crate::game::{Edition, id};
 
 const VIDEO: &str = "Video";
 /// The game folder's name in `game_files`.
@@ -103,6 +103,11 @@ pub fn game_exe(root: &Path) -> Result<PathBuf, String> {
         root.display()
     );
     let game = root.join(folder());
+    // the launcher's image of CD 1 says which edition the player wants
+    let cd1 = home().and_then(|h| saved(&h).1.into_iter().next().flatten());
+    if let Some(cd1) = cd1 {
+        change_edition(root, &cd1)?;
+    }
     // the first EXE of a version we know: a CD can have others of the same name (Recoil's
     // Westwood launcher, Westwood\RECOIL\Recoil3Dfx.exe)
     let found: Vec<PathBuf> = find_all(&game, exe_name, 0)
@@ -121,7 +126,11 @@ pub fn game_exe(root: &Path) -> Result<PathBuf, String> {
             "The game files of {title} were not found.\n\n{copy_in}"
         ));
     };
-    check(&exe)?;
+    let version = check(&exe)?;
+    if let Some(e) = edition_of_version(version.name) {
+        // of a change of editions that was interrupted before its end
+        bring_back(&game, e)?;
+    }
     let from = exe.parent().unwrap().to_path_buf();
     if !same(&from, &game) {
         std::fs::create_dir_all(&game).map_err(|e| format!("{}: {e}", game.display()))?;
@@ -268,13 +277,83 @@ fn its_cue(image: &Path) -> PathBuf {
         .unwrap_or_else(|| image.to_path_buf())
 }
 
-/// The images of `Identity::discs`, in their order, looked for by label around `first`: in its
-/// folder, in the folder above and in that one's folders. A .cue stands for its .bin. `first`
-/// keeps its place; of two images of a CD the first found is taken; what is no CD image or
-/// another CD's is passed over.
+/// What stands for a game without editions: one CD, its files at the top.
+static PLAIN: Edition = Edition {
+    name: "",
+    title: "",
+    versions: &[],
+    discs: &[],
+    cd_dir: "",
+};
+
+/// The edition set by `set_edition`, or found once by `edition`.
+static EDITION: std::sync::Mutex<Option<&'static Edition>> = std::sync::Mutex::new(None);
+
+/// The edition that counts: the one the CD images the launcher saved are, else the installed
+/// one, else the game's first. Found once (`set_edition` changes it).
+pub fn edition() -> &'static Edition {
+    let mut e = EDITION.lock().unwrap_or_else(|e| e.into_inner());
+    *e.get_or_insert_with(|| {
+        home()
+            .and_then(|h| saved(&h).0)
+            .or_else(|| installed_edition(&root()))
+            .or(id().editions.first())
+            .unwrap_or(&PLAIN)
+    })
+}
+
+/// The game's name in the edition that counts.
+pub fn title() -> &'static str {
+    match edition().title {
+        "" => id().title,
+        t => t,
+    }
+}
+
+/// The launcher's: the player chose images of this edition.
+pub fn set_edition(e: &'static Edition) {
+    *EDITION.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+}
+
+/// The edition and the CD of it (from 0) with the volume label `label`.
+pub fn disc_named(label: &str) -> Option<(&'static Edition, usize)> {
+    id().editions.iter().find_map(|e| {
+        let k = e.discs.iter().position(|l| l.eq_ignore_ascii_case(label))?;
+        Some((e, k))
+    })
+}
+
+/// Which of the game's CDs the image `image` is (None: another CD); an error names what is
+/// wrong with the image.
+pub fn disc_of(image: &Path) -> Result<Option<(&'static Edition, usize)>, String> {
+    image_label(image).map(|l| disc_named(&l))
+}
+
+/// The edition whose EXE is the version called `version`.
+fn edition_of_version(version: &str) -> Option<&'static Edition> {
+    id().editions.iter().find(|e| e.versions.contains(&version))
+}
+
+/// The edition installed in `root` (by its EXE), if the game has editions and is installed.
+pub fn installed_edition(root: &Path) -> Option<&'static Edition> {
+    if id().editions.is_empty() {
+        return None;
+    }
+    let game = root.join(folder());
+    let exe = game.join(named(&game, id().exe)?);
+    edition_of_version(check(&exe).ok()?.name)
+}
+
+/// The images of the edition `first` is a CD of, in the CDs' order, looked for by label around
+/// `first`: in its folder, in the folder above and in that one's folders. A .cue stands for its
+/// .bin. `first` keeps its place; of two images of a CD the first found is taken; what is no CD
+/// image, another CD's or another edition's is passed over. Nothing when `first` is none of
+/// the game's CDs.
 pub fn find_discs(first: &Path) -> Vec<Option<PathBuf>> {
-    let labels = id().discs;
-    let mut found: Vec<Option<PathBuf>> = vec![None; labels.len()];
+    let Ok(Some((edition, _))) = disc_of(first) else {
+        return vec![None; edition().discs.len()];
+    };
+    let mut found: Vec<Option<PathBuf>> = vec![None; edition.discs.len()];
     let mut places = vec![its_cue(first)];
     if let Some(dir) = first.parent() {
         places.extend(images_in(dir));
@@ -295,11 +374,8 @@ pub fn find_discs(first: &Path) -> Vec<Option<PathBuf>> {
         }
     }
     for image in places {
-        let Ok(label) = image_label(&image) else {
-            continue;
-        };
-        let slot = labels.iter().position(|l| l.eq_ignore_ascii_case(&label));
-        if let Some(k) = slot
+        if let Ok(Some((e, k))) = disc_of(&image)
+            && std::ptr::eq(e, edition)
             && found[k].is_none()
         {
             found[k] = Some(image);
@@ -316,27 +392,44 @@ pub fn is_disc(image: &Path, label: &str) -> bool {
 /// The file the launcher keeps the images in, next to the program.
 pub const DISCS_FILE: &str = "launcher.cfg";
 
-/// The images the launcher saved in `dir` (its lines `disc1=`...), in `Identity::discs`'
-/// order; None for a CD without a line and for an image that is no longer there or not that
-/// CD's.
-pub fn saved_discs(dir: &Path) -> Vec<Option<PathBuf>> {
-    let labels = id().discs;
-    let mut out = vec![None; labels.len()];
+/// The images the launcher saved in `dir` (its lines `disc1=`...) and the edition they are:
+/// that of the first line whose image is the CD its number says. Only that edition's images
+/// count, each in its CD's place; None for a CD without a line and for an image that is no
+/// longer there or not that CD's.
+fn saved(dir: &Path) -> (Option<&'static Edition>, Vec<Option<PathBuf>>) {
     let text = std::fs::read_to_string(dir.join(DISCS_FILE)).unwrap_or_default();
+    let mut edition = None;
+    let mut out = Vec::new();
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let n = key.strip_prefix("disc").and_then(|n| n.parse::<usize>().ok());
+        let Some(n) = key.strip_prefix("disc").and_then(|n| n.parse::<usize>().ok()) else {
+            continue;
+        };
         let path = Path::new(value.trim_end_matches('\r'));
-        let k = n.map_or(usize::MAX, |n| n.wrapping_sub(1));
-        if let Some(slot) = out.get_mut(k)
-            && is_disc(path, labels[k])
-        {
-            *slot = Some(path.to_path_buf());
+        let Ok(Some((e, k))) = disc_of(path) else {
+            continue;
+        };
+        let e0 = *edition.get_or_insert(e);
+        if std::ptr::eq(e, e0) && n.wrapping_sub(1) == k {
+            out.resize(e0.discs.len(), None);
+            out[k] = Some(path.to_path_buf());
+        } else if out.is_empty() {
+            // the first line was a CD in a wrong place: it decides nothing
+            edition = None;
         }
     }
-    out
+    if out.is_empty() {
+        let n = id().editions.first().map_or(0, |e| e.discs.len());
+        return (None, vec![None; n]);
+    }
+    (edition, out)
+}
+
+/// The images the launcher saved in `dir`, in their CDs' order (`saved`).
+pub fn saved_discs(dir: &Path) -> Vec<Option<PathBuf>> {
+    saved(dir).1
 }
 
 /// The images the launcher saved next to our program (`saved_discs`).
@@ -443,7 +536,10 @@ fn from_folder(src: &Path, root: &Path) -> Result<(), String> {
         _ => None,
     };
     let z = match (exe, id().z_archive) {
-        (None, Some(p)) => in_folder(src, p).and_then(|f| std::fs::read(f).ok()),
+        (None, Some(_)) => z_paths()
+            .iter()
+            .find_map(|p| in_folder(src, p))
+            .and_then(|f| std::fs::read(f).ok()),
         _ => None,
     };
     if exe.is_none() && cab.is_none() && z.is_none() {
@@ -686,7 +782,7 @@ fn from_image(path: &Path, root: &Path) -> Result<(), String> {
         _ => None,
     };
     let z = match (&on_image, id().z_archive) {
-        (None, Some(p)) => iso_file(&mut iso, &top, p),
+        (None, Some(_)) => z_paths().iter().find_map(|p| iso_file(&mut iso, &top, p)),
         _ => None,
     };
     if on_image.is_none() && cab.is_none() && z.is_none() {
@@ -749,6 +845,136 @@ fn from_image(path: &Path, root: &Path) -> Result<(), String> {
         }
         (None, None) => unreachable!(),
     }
+}
+
+/// Where `Identity::z_archive` can be on a CD: below each edition's folder.
+fn z_paths() -> Vec<String> {
+    let Some(z) = id().z_archive else {
+        return Vec::new();
+    };
+    match id().editions {
+        [] => vec![z.to_string()],
+        all => all.iter().map(|e| format!("{}/{z}", e.cd_dir)).collect(),
+    }
+}
+
+/// The folder in the game folder an edition's files wait in while another is installed.
+fn aside(game: &Path, e: &Edition) -> PathBuf {
+    game.join(format!("aside-{}", e.name))
+}
+
+/// A file name is one of the player's own (`Identity::game_files`, our savestate).
+fn players(name: &str) -> bool {
+    name.eq_ignore_ascii_case(SAVESTATE)
+        || id().game_files.iter().any(|pat| match pat.strip_prefix('*') {
+            Some(end) => {
+                name.len() >= end.len()
+                    && name.is_char_boundary(name.len() - end.len())
+                    && name[name.len() - end.len()..].eq_ignore_ascii_case(end)
+            }
+            None => name.eq_ignore_ascii_case(pat),
+        })
+}
+
+/// The plain files of `dir`, by name.
+fn files_of(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    v.sort();
+    v
+}
+
+/// `cd1`, the image of a CD 1, is another edition's than the game installed in `root` (the
+/// player changed the language in the launcher): change over. Nothing is done when no game is
+/// installed, or that edition's. The installed edition's files go into a folder of
+/// their own in the game folder (the player's saves under their names, never over another
+/// file; nothing is deleted but the compiled code), the other edition is installed from its
+/// CD 1 and its saves come back. Nothing is touched before the new edition's archive was read
+/// and holds an EXE we know.
+pub fn change_edition(root: &Path, cd1: &Path) -> Result<(), String> {
+    let game = &root.join(folder());
+    let (Ok(Some((want, 0))), Some(have)) = (disc_of(cd1), installed_edition(root)) else {
+        return Ok(());
+    };
+    if std::ptr::eq(have, want) {
+        return Ok(());
+    }
+    let track = data_track(cd1);
+    let source = track.display().to_string();
+    let z = Iso::open(&track)
+        .and_then(|mut iso| {
+            let top = iso.root();
+            z_paths().iter().find_map(|p| iso_file(&mut iso, &top, p))
+        })
+        .ok_or_else(|| format!("{source} holds no installer of {}.", id().title))?;
+    let archive = crate::isz::Archive::parse(&z).map_err(|e| format!("{source}: {e}"))?;
+    let known = archive
+        .files
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case(id().exe))
+        .and_then(|f| archive.unpack(&z, f).ok())
+        .and_then(|b| recomp::ver::known(id().versions, &hex(&Sha256::digest(&b))))
+        .and_then(|v| edition_of_version(v.name));
+    if !known.is_some_and(|e| std::ptr::eq(e, want)) {
+        return Err(format!(
+            "{source} holds no {} of the {} edition this port knows.",
+            id().exe,
+            want.name
+        ));
+    }
+    eprintln!("setup: changing from the {} to the {} edition", have.name, want.name);
+    let to = aside(game, have);
+    std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let fail = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    // the EXE last: until it is gone, an interrupted change starts again here
+    let mut names = files_of(game);
+    names.sort_by_key(|n| n.eq_ignore_ascii_case(id().exe));
+    for name in names {
+        let from = game.join(&name);
+        if name.eq_ignore_ascii_case("registry.txt") {
+            // the port's settings: the same for every edition
+        } else if name.eq_ignore_ascii_case(COMPILED) {
+            std::fs::remove_file(&from).map_err(|e| fail(&from, e))?;
+        } else if players(&name) {
+            std::fs::rename(&from, free_name(&to, &name)).map_err(|e| fail(&from, e))?;
+        } else {
+            let dest = to.join(&name);
+            let _ = std::fs::remove_file(&dest);
+            std::fs::rename(&from, &dest).map_err(|e| fail(&from, e))?;
+        }
+    }
+    from_z(&z, &source, game)?;
+    bring_back(game, want)
+}
+
+/// `name` in `dir`, or with " (2)", " (3)"... before its extension when that is taken.
+fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let (stem, ext) = name.rsplit_once('.').map_or((name, String::new()), |(s, e)| (s, format!(".{e}")));
+    (1..)
+        .map(|n| match n {
+            1 => dir.join(name),
+            n => dir.join(format!("{stem} ({n}){ext}")),
+        })
+        .find(|p| !p.exists())
+        .unwrap()
+}
+
+/// The player's files of the edition `e` that were set aside come back into the game folder
+/// (one that is there already stays, and so does the one set aside).
+fn bring_back(game: &Path, e: &Edition) -> Result<(), String> {
+    let from = aside(game, e);
+    for name in files_of(&from).into_iter().filter(|n| players(n)) {
+        let to = game.join(&name);
+        if !to.exists() {
+            std::fs::rename(from.join(&name), &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// The image's file at `rel` ("GERMAN/DATA.Z", each part in any case) below `dir`.

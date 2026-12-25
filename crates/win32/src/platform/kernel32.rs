@@ -876,9 +876,11 @@ fn get_volume_information(c: &mut Cpu) -> u32 {
     let root = arg(c, 0);
     let cd = root != 0 && mem().rd8(root).eq_ignore_ascii_case(&b'D');
     let m = mem();
+    // the CD's label: the first CD's of the edition, when the game has editions
     let (label, serial) = crate::game::id()
         .cd
         .filter(|_| cd)
+        .map(|(l, s)| (crate::setup::edition().discs.first().copied().unwrap_or(l), s))
         .unwrap_or(("SYSTEM", 0x1234_5678));
     put_cstr(arg(c, 1), label, arg(c, 2));
     for (k, v) in [(3, serial), (4, 255), (5, 0)] {

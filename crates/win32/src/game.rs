@@ -13,6 +13,24 @@ use recomp::smc::SmcSpec;
 use recomp::ver::Version;
 use std::sync::OnceLock;
 
+/// An edition of the game: a language's release with CDs of its own. One is installed at a
+/// time; `setup` changes over when the player's CD images are another one's.
+#[derive(Debug)]
+pub struct Edition {
+    /// "German": for messages, and the folder the edition's files wait in while another is
+    /// installed
+    pub name: &'static str,
+    /// the game's name in this edition, shown by the launcher: "Dementia"
+    pub title: &'static str,
+    /// the names of its EXE's versions (`Version::name`)
+    pub versions: &'static [&'static str],
+    /// the volume labels of its CDs in order ("GRANNY1", ...); empty: one CD
+    pub discs: &'static [&'static str],
+    /// the folder on its CDs the game's files are in ("GERMAN"; "": the top): `Identity::z_archive`
+    /// and `vfs::Target::Disc` paths are below it
+    pub cd_dir: &'static str,
+}
+
 /// Who the game is: names, paths and what its installer and CD leave behind.
 pub struct Identity {
     /// shown in the window's and the splash's title: "Future Cop: L.A.P.D."
@@ -29,9 +47,10 @@ pub struct Identity {
     pub cd_folder: Option<&'static str>,
     /// the CD's volume label and serial number (games check them), if the game has a CD
     pub cd: Option<(&'static str, u32)>,
-    /// the volume labels of the game's CDs in order, when it has more than one ("GRANNY1", ...);
-    /// empty: one CD
-    pub discs: &'static [&'static str],
+    /// the game's editions (languages) when they differ in their CDs: `setup::edition` is the
+    /// one the player's CD images are (else the installed one, else the first). Empty: one
+    /// edition, one CD, files at the CD's top
+    pub editions: &'static [Edition],
     /// GetComputerNameA
     pub computer_name: &'static str,
     /// the game's registry key: "HKEY_LOCAL_MACHINE\\Software\\Electronic Arts\\Future Cop"
@@ -53,9 +72,9 @@ pub struct Identity {
     /// (the uninstaller, drivers, the videos the CD also has loose). None: the game's files lie
     /// on the CD as they are
     pub cab_left_out: Option<&'static [&'static str]>,
-    /// the game is on its CD only inside an InstallShield 3 archive: its path on the CD
-    /// ("GERMAN/DATA.Z"). `setup` installs every file of it into the game folder, without the
-    /// archive's folders. None: no such archive
+    /// the game is on its CD only inside an InstallShield 3 archive: its path on the CD below
+    /// the edition's folder ("DATA.Z" is GERMAN/DATA.Z). `setup` installs every file of it into
+    /// the game folder, without the archive's folders. None: no such archive
     pub z_archive: Option<&'static str>,
     /// 8 bytes each: the network discovery question and answer (UDP)
     pub net_magic: (&'static [u8; 8], &'static [u8; 8]),

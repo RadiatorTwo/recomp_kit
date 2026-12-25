@@ -145,8 +145,9 @@ game can use. A game is checked in its own port; the kit by its own tests and th
   the CPUID calls: which faster paths a game or DLL has), dis, at, smc, dialogs, iso, movie, vermap,
   vermatch).
 - From Granny (2026-12-25): `isz.rs` (InstallShield 3 archives, `Identity::z_archive`),
-  `Identity::discs` with `setup::{find_discs, saved_discs, saved_images}` and the launcher's
-  list of CDs, `platform/vfs.rs` (`Game::mounts`: guest folders and files that are the game
+  `Identity::editions` (`Edition`: a language's release with CDs of its own, one installed at
+  a time, `setup::{edition, change_edition}`) with `setup::{find_discs, saved_discs,
+  saved_images}` and the launcher's list of CDs, `platform/vfs.rs` (`Game::mounts`: guest folders and files that are the game
   folder or a file inside a CD image, `iso::IsoFile`; kernel32's files and mmio go through
   it), `platform/cxx_eh.rs` with `rt::rt_catch` (C++ exceptions thrown and caught by the
   game; the lifter's `call_to` and `tests/catch.rs`), the 8-bit screen by GDI palettes

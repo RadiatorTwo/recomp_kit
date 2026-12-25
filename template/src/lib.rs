@@ -28,9 +28,12 @@ static ID: Identity = Identity {
     cd_folder: None,
     // the CD's volume label and serial, if the game checks for its CD (GetVolumeInformationA)
     cd: None,
-    // a game on several CDs: their volume labels in order, e.g. &["GAME1", "GAME2"] (the
-    // launcher then keeps an image of each, and `mounts` can show the game their files)
-    discs: &[],
+    // a game on several CDs, or with editions (languages) whose CDs differ: one
+    // `win32::game::Edition` each, with its name, title, the names of its EXE's versions, its
+    // CDs' volume labels in order (&["GAME1", "GAME2"]: the launcher then keeps an image of
+    // each, and `mounts` can show the game their files) and the folder on its CDs ("": the
+    // top). One edition is installed at a time (`setup::change_edition`). Empty: one CD
+    editions: &[],
     computer_name: "PC",
     // TODO: the key the game's installer made (look for RegOpenKeyExA in `rtools imports` and
     // the strings in the EXE)

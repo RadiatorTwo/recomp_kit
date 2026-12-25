@@ -1,6 +1,6 @@
 //! The address map to a version that is not the same code linked again (an earlier build:
 //! functions in another order, some changed, some new):
-//!   rtools vermatch <reference exe> <other exe> [--seeds <file>] > data/map-<name>.txt
+//!   rtools vermatch <reference exe> <other exe> [--seeds <file>] [--pairs <file>] > data/map-<name>.txt
 //! Functions are found in both EXEs (from the entry point; `--seeds`: more reference addresses,
 //! one hexadecimal per line, e.g. the hooked ones, also reported as found or not). Functions
 //! whose instructions (addresses masked out) are the same and unique on both sides are pairs;
@@ -125,8 +125,39 @@ pub fn run(a: &[String]) {
                 .collect()
         })
         .unwrap_or_default();
+    // pairs checked by hand ("<reference> <other> [<length>]", hexadecimal): functions, else
+    // addresses (with a length: that many bytes from there, an array)
+    let hand: Vec<(u32, u32, u32)> = a
+        .windows(2)
+        .find(|w| w[0] == "--pairs")
+        .map(|w| {
+            std::fs::read_to_string(&w[1])
+                .expect("pairs")
+                .lines()
+                .map(|l| l.split('#').next().unwrap().trim())
+                .filter(|l| !l.is_empty())
+                .map(|l| {
+                    let w: Vec<u32> = l
+                        .split_whitespace()
+                        .map(|x| u32::from_str_radix(x, 16).expect("pairs"))
+                        .collect();
+                    (w[0], w[1], w.get(2).copied().unwrap_or(1))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     set_range(&us);
-    let (fu, fo) = (funcs(&us, &seeds), funcs(&ot, &[]));
+    // a pair of functions is looked for on both sides (one called only through a pointer is
+    // not found from the entry point)
+    let in_code = |img: &Image, a: u32| img.sections.iter().any(|s| s.exec && a >= s.va && a < s.va + s.vsize);
+    let mut seeds_u = seeds.clone();
+    seeds_u.extend(hand.iter().filter(|h| h.2 == 1 && in_code(&us, h.0)).map(|h| h.0));
+    let seeds_o: Vec<u32> = hand
+        .iter()
+        .filter(|h| h.2 == 1 && in_code(&ot, h.1))
+        .map(|h| h.1)
+        .collect();
+    let (fu, fo) = (funcs(&us, &seeds_u), funcs(&ot, &seeds_o));
     eprintln!("{} / {} functions", fu.len(), fo.len());
     let idx_u: HashMap<u32, usize> = fu.iter().enumerate().map(|(k, f)| (f.lo, k)).collect();
     let idx_o: HashMap<u32, usize> = fo.iter().enumerate().map(|(k, f)| (f.lo, k)).collect();
@@ -155,27 +186,6 @@ pub fn run(a: &[String]) {
         }
     }
     let exact = todo.len();
-    // pairs checked by hand ("<reference> <other> [<length>]", hexadecimal): functions, else
-    // addresses (with a length: that many bytes from there, an array)
-    let hand: Vec<(u32, u32, u32)> = a
-        .windows(2)
-        .find(|w| w[0] == "--pairs")
-        .map(|w| {
-            std::fs::read_to_string(&w[1])
-                .expect("pairs")
-                .lines()
-                .map(|l| l.split('#').next().unwrap().trim())
-                .filter(|l| !l.is_empty())
-                .map(|l| {
-                    let w: Vec<u32> = l
-                        .split_whitespace()
-                        .map(|x| u32::from_str_radix(x, 16).expect("pairs"))
-                        .collect();
-                    (w[0], w[1], w.get(2).copied().unwrap_or(1))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
     for &(p, q, _) in &hand {
         if let (Some(&k), Some(&j)) = (idx_u.get(&p), idx_o.get(&q)) {
             if let Some(old) = pair[k] {

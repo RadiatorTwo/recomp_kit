@@ -98,7 +98,7 @@ pub fn resolve(guest: &str) -> Place {
         None => Place::Host(super::host_path(guest)),
         Some(Hit { to: Target::GameDir, rest }) => Place::Host(super::host_path(&rest.join("\\"))),
         Some(Hit { to: Target::Disc(disc, at), rest }) => {
-            let mut path = at.trim_matches('/').to_string();
+            let mut path = on_disc(at);
             for r in rest {
                 path.push('/');
                 path.push_str(&r);
@@ -106,6 +106,14 @@ pub fn resolve(guest: &str) -> Place {
             Place::Image { disc, path }
         }
     }
+}
+
+/// A mount's path on a CD as it is in the image: below the edition's folder.
+fn on_disc(at: &str) -> String {
+    let dir = crate::setup::edition().cd_dir;
+    format!("{dir}/{}", at.trim_matches('/'))
+        .trim_matches('/')
+        .to_string()
 }
 
 /// The names the mount points add to the game's folder `dir` (files in images and folders
@@ -125,7 +133,7 @@ pub fn mounted_in(dir: &str) -> Vec<(String, Option<u64>)> {
         }
         // the mount point itself, when it is a file in an image; else a folder on the way
         let size = match (&m.to, g.len() == d.len() + 1) {
-            (Target::Disc(disc, at), true) => match entry(*disc, at) {
+            (Target::Disc(disc, at), true) => match entry(*disc, &on_disc(at)) {
                 Some(e) if !e.dir => Some(e.size as u64),
                 Some(_) => None,
                 // the image is not there: neither is the file
@@ -146,7 +154,7 @@ fn discs() -> std::sync::MutexGuard<'static, Vec<Option<Iso>>> {
     static DISCS: OnceLock<Mutex<Vec<Option<Iso>>>> = OnceLock::new();
     DISCS
         .get_or_init(|| {
-            let labels = crate::game::id().discs;
+            let labels = crate::setup::edition().discs;
             let saved = crate::setup::saved_images();
             let list = labels
                 .iter()

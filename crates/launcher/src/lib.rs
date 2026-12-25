@@ -90,7 +90,7 @@ pub fn run(l: Launcher) -> eframe::Result {
     win32::game::set(l.game);
     let (size, min) = l.look.window_size();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(format!("{} - {}", win32::game::id().title, t("Launcher")))
+        .with_title(format!("{} - {}", win32::setup::title(), t("Launcher")))
         .with_inner_size(size)
         .with_min_inner_size(min);
     if let Some(icon) = l.icon.clone() {
@@ -221,17 +221,14 @@ impl App {
             .filter(|p| !p.rows.is_empty())
             .collect();
         app.refresh_backups();
-        let discs = win32::game::id().discs.len();
-        if discs > 0 {
+        if !win32::setup::edition().discs.is_empty() {
             // a CD's place for each; an image that is no longer there (a .cue: with the file it
-            // names) or not that CD's is forgotten
-            app.settings.discs.resize(discs, String::new());
-            let labels = win32::game::id().discs;
-            for (d, label) in app.settings.discs.iter_mut().zip(labels) {
-                if !win32::setup::is_disc(Path::new(d.trim()), label) {
-                    d.clear();
-                }
-            }
+            // names), not that CD's or another edition's than the first one's is forgotten
+            app.settings.discs = win32::setup::saved_discs(&home())
+                .into_iter()
+                .map(|d| d.map_or(String::new(), |p| p.display().to_string()))
+                .collect();
+            app.settings.discs.resize(win32::setup::edition().discs.len(), String::new());
             app.settings.image = app.settings.discs[0].clone();
             // the others around one that is known
             let known = app.settings.discs.iter().find(|d| !d.is_empty()).cloned();
@@ -287,7 +284,7 @@ impl App {
 
     /// A game with several CDs: the first of them without an image.
     fn missing_disc(&self) -> Option<usize> {
-        saves::missing_disc(win32::game::id().discs, &self.settings.discs)
+        saves::missing_disc(win32::setup::edition().discs, &self.settings.discs)
     }
 
     /// Look for the game's CD images around `image` on a thread of its own (`Msg::Discs`).
@@ -300,11 +297,18 @@ impl App {
     }
 
     /// The player chose `image` for CD `k` (from 0): taken when it is that CD, and the CDs
-    /// still without an image are looked for around it.
+    /// still without an image are looked for around it. That CD of another edition (language)
+    /// than the images so far: the launcher changes to that edition and forgets the others'
+    /// images; the game changes over at its next start (`setup::game_exe`).
     fn choose_disc(&mut self, k: usize, image: PathBuf) {
-        let labels = win32::game::id().discs;
+        let labels = win32::setup::edition().discs;
         match win32::setup::image_label(&image) {
-            Ok(label) if label.eq_ignore_ascii_case(labels[k]) => {
+            Ok(label) if win32::setup::disc_named(&label).is_some_and(|(_, n)| n == k) => {
+                let (edition, _) = win32::setup::disc_named(&label).unwrap();
+                if !std::ptr::eq(edition, win32::setup::edition()) {
+                    win32::setup::set_edition(edition);
+                    self.settings.discs = vec![String::new(); edition.discs.len()];
+                }
                 self.settings.discs[k] = image.display().to_string();
                 self.settings.image = self.settings.discs[0].clone();
                 self.save_settings();
@@ -459,7 +463,17 @@ impl App {
                 Msg::Drives(d) => self.drives = d,
                 Msg::Discs(found) => self.found_discs(found),
                 // one of the game's several CDs: its place by its label, the others around it
-                Msg::Found(p) if !win32::game::id().discs.is_empty() => self.look_for_discs(p),
+                Msg::Found(p) if !win32::setup::edition().discs.is_empty() => {
+                    // the edition is the found image's
+                    if let Ok(Some((e, _))) = win32::setup::disc_of(&p)
+                        && !std::ptr::eq(e, win32::setup::edition())
+                        && self.settings.discs.iter().all(|d| d.is_empty())
+                    {
+                        win32::setup::set_edition(e);
+                        self.settings.discs = vec![String::new(); e.discs.len()];
+                    }
+                    self.look_for_discs(p)
+                }
                 Msg::Found(p) => {
                     if self.settings.image.is_empty() {
                         self.settings.image = p.display().to_string();
@@ -482,7 +496,7 @@ impl App {
         let mut install = false;
         let look = &*self.l.look;
         look.section(ui, t("Installation"));
-        let discs = win32::game::id().discs;
+        let discs = win32::setup::edition().discs;
         // (CD, image) the player chose
         let mut chosen = None;
         if !discs.is_empty() {
@@ -817,7 +831,7 @@ impl eframe::App for App {
             ui.add_enabled_ui(!self.busy, |ui| {
                 self.l
                     .look
-                    .header(ui, win32::game::id().title, self.l.version);
+                    .header(ui, win32::setup::title(), self.l.version);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
