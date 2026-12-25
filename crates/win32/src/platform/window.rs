@@ -1448,12 +1448,23 @@ pub fn overlay_span(w: u32, h: u32) -> (u32, u32) {
 
 /// Where a frame of w x h lands in a window of ww x wh: offset and scale.
 pub fn fit(w: u32, h: u32, ww: u32, wh: u32) -> (f64, f64, f64) {
-    let s = (ww as f64 / w as f64).min(wh as f64 / h as f64);
-    (
+    let whole = super::display::scaling() == super::display::Scaling::Whole;
+    fit_as(w, h, ww, wh, whole)
+}
+
+/// `fit`, with whole factors only (`display::Scaling::Whole`) or any.
+fn fit_as(w: u32, h: u32, ww: u32, wh: u32, whole: bool) -> (f64, f64, f64) {
+    let mut s = (ww as f64 / w as f64).min(wh as f64 / h as f64);
+    let whole = whole && s > 1.0;
+    if whole {
+        s = s.floor();
+    }
+    let (x, y) = (
         (ww as f64 - w as f64 * s) / 2.0,
         (wh as f64 - h as f64 * s) / 2.0,
-        s,
-    )
+    );
+    // whole factors need whole offsets too, or every pixel lies across two of the window's
+    if whole { (x.floor(), y.floor(), s) } else { (x, y, s) }
 }
 
 impl App {
@@ -2137,4 +2148,21 @@ fn vk_of(k: KeyCode) -> Option<(u8, u8)> {
 fn other_monitor(el: &ActiveEventLoop) -> Option<winit::monitor::MonitorHandle> {
     let main = el.primary_monitor();
     el.available_monitors().find(|m| Some(m) != main.as_ref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_as;
+
+    #[test]
+    fn a_frame_fits_the_window_by_any_factor_or_a_whole_one() {
+        // 1080 rows are 2.25 times 480: the picture fills the height, centred
+        assert_eq!(fit_as(640, 480, 1920, 1080, false), (240.0, 0.0, 2.25));
+        // whole factors: twice, with whole offsets
+        assert_eq!(fit_as(640, 480, 1920, 1080, true), (320.0, 60.0, 2.0));
+        assert_eq!(fit_as(640, 480, 1921, 1081, true), (320.0, 60.0, 2.0));
+        // a window smaller than the frame has no whole factor: as without
+        assert_eq!(fit_as(640, 480, 320, 240, true), (0.0, 0.0, 0.5));
+        assert_eq!(fit_as(640, 480, 1280, 960, true), fit_as(640, 480, 1280, 960, false));
+    }
 }

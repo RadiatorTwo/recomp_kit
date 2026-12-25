@@ -112,8 +112,10 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// Copy `files` of the game folder `game` into a new folder of `root` (`backup-<seconds>`).
-/// Fails with `UnexpectedEof` when there is none of them.
+/// A name with `*` is every file that ends so (`setup::matching`). Fails with `UnexpectedEof`
+/// when there is none of them.
 pub fn backup(game: &Path, root: &Path, files: &[&str]) -> std::io::Result<PathBuf> {
+    let files = win32::setup::matching(game, files);
     std::fs::create_dir_all(root)?;
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -137,7 +139,7 @@ pub fn backup(game: &Path, root: &Path, files: &[&str]) -> std::io::Result<PathB
     let dir = dir.ok_or_else(|| err(std::io::ErrorKind::Other, "cannot make a backup folder"))?;
     let copy = || -> std::io::Result<usize> {
         let mut copied = 0;
-        for name in files {
+        for name in &files {
             let from = game.join(name);
             if from.is_file() {
                 copy_whole(&from, &dir.join(name))?;
@@ -196,7 +198,9 @@ pub fn restore(root: &Path, name: &str, game: &Path, files: &[&str]) -> std::io:
         return Err(err(std::io::ErrorKind::InvalidInput, "not a backup's name"));
     }
     let from = root.join(name);
-    if !files.iter().any(|f| from.join(f).is_file()) {
+    // the backup's own files: saves made since then stay (and are in the backup made now)
+    let held = win32::setup::matching(&from, files);
+    if !held.iter().any(|f| from.join(f).is_file()) {
         return Err(err(
             std::io::ErrorKind::NotFound,
             "the backup holds no files",
@@ -213,7 +217,7 @@ pub fn restore(root: &Path, name: &str, game: &Path, files: &[&str]) -> std::io:
         _ => {}
     }
     let mut restored = 0;
-    for f in files {
+    for f in &held {
         let src = from.join(f);
         if src.is_file() {
             copy_whole(&src, &game.join(f))?;
@@ -327,6 +331,35 @@ mod tests {
             std::fs::read_to_string(backups.join(kept).join("save.cfg")).unwrap(),
             "new"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saves_under_any_name_are_backed_up_and_restored() {
+        let root = temp("named");
+        let (game, backups) = (root.join("game"), root.join("backups"));
+        std::fs::create_dir_all(&game).unwrap();
+        for (name, text) in [("Oma.SAV", "1"), ("kueche.sav", "2"), ("VVK.$ST", "3")] {
+            std::fs::write(game.join(name), text).unwrap();
+        }
+        std::fs::write(game.join("CRUX.EXE"), "game").unwrap();
+        let files = ["registry.txt", "*.SAV", "*.$ST"];
+        let first = backup(&game, &backups, &files).unwrap();
+        let mut held: Vec<_> = std::fs::read_dir(&first)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        held.sort();
+        assert_eq!(held, ["Oma.SAV", "VVK.$ST", "kueche.sav"]);
+        // a save lost, one changed, one made later
+        std::fs::remove_file(game.join("Oma.SAV")).unwrap();
+        std::fs::write(game.join("kueche.sav"), "changed").unwrap();
+        std::fs::write(game.join("neu.SAV"), "later").unwrap();
+        let name = first.file_name().unwrap().to_str().unwrap().to_string();
+        assert_eq!(restore(&backups, &name, &game, &files).unwrap(), 3);
+        let read = |n: &str| std::fs::read_to_string(game.join(n)).unwrap();
+        assert_eq!((read("Oma.SAV"), read("kueche.sav")), ("1".into(), "2".into()));
+        assert_eq!(read("neu.SAV"), "later");
         std::fs::remove_dir_all(root).unwrap();
     }
 

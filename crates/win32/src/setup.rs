@@ -37,6 +37,35 @@ fn kept() -> Vec<&'static str> {
     v
 }
 
+/// `names` as the files of `dir` they stand for: a name as it is (there or not), one that
+/// starts with `*` (`*.SAV`: a game's saves under names the player gives them) as every file
+/// of `dir` that ends so, whatever the case, sorted.
+pub fn matching(dir: &Path, names: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        let Some(end) = name.strip_prefix('*') else {
+            out.push(name.to_string());
+            continue;
+        };
+        let mut found: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| {
+                n.len() >= end.len()
+                    && n.is_char_boundary(n.len() - end.len())
+                    && n[n.len() - end.len()..].eq_ignore_ascii_case(end)
+            })
+            .collect();
+        found.sort();
+        out.extend(found);
+    }
+    out.dedup();
+    out
+}
+
 /// Our program's file name, for messages.
 fn program() -> String {
     std::env::current_exe()
@@ -96,8 +125,8 @@ pub fn game_exe(root: &Path) -> Result<PathBuf, String> {
     let from = exe.parent().unwrap().to_path_buf();
     if !same(&from, &game) {
         std::fs::create_dir_all(&game).map_err(|e| format!("{}: {e}", game.display()))?;
-        for name in kept() {
-            move_in(&from, name, &game.join(name))?;
+        for name in matching(&from, &kept()) {
+            move_in(&from, &name, &game.join(&name))?;
         }
     }
     let missing = || id().required.iter().find(|n| named(&game, n).is_none());
@@ -754,7 +783,7 @@ fn from_z(z: &[u8], source: &str, game: &Path) -> Result<(), String> {
         .iter()
         .find(|f| f.name.eq_ignore_ascii_case(exe_name))
         .ok_or_else(|| format!("{source} holds no {exe_name}: is it the {title} CD?"))?;
-    crate::splash::status("Reading the installer on the CD...");
+    crate::splash::status(crate::game::text("Reading the installer on the CD..."));
     let unpack = |f: &crate::isz::File| {
         archive
             .unpack(z, f)
@@ -781,7 +810,7 @@ fn from_z(z: &[u8], source: &str, game: &Path) -> Result<(), String> {
         if std::ptr::eq(f, exe) || game.join(&f.name).exists() {
             continue;
         }
-        crate::splash::progress("Installing the game...", k as f32 / total);
+        crate::splash::progress(crate::game::text("Installing the game..."), k as f32 / total);
         write(&f.name, &unpack(f)?)?;
     }
     write(exe_name, &exe_bytes)

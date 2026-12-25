@@ -630,7 +630,13 @@ game gives its pages with `Game::options`. Without pages there is no menu. Ready
 from the clock: call `frame_limit::pace` at each swap), `pad_dead_zone` (the gamepad's sticks).
 Your own with `Row::on_off` / `Row::choice` (use and save values at once, mostly with
 `Setting`). What a game needs depends on the game: widescreen only with 8c, effects only once
-there are any, the gamepad layout.
+there are any, the gamepad layout. A 2D game (its screen enlarged to the window): `scaling`
+(`display::Scaling`, REG_DWORD `Scaling`: Sharp, the default, every pixel a square with hard
+edges at any factor, a window pixel across an edge mixed by area; Whole, whole factors only
+with the rest black; Smooth, bilinear; overlays over a 2D frame are enlarged the same way).
+The menu's words (titles, names, notes, the kit's own choices and help lines) go through
+`Game::text` (`options::word`): a game in another language translates them there, as the
+dialogs' words.
 
 While it is open, `window::pump` waits in it. The game stands still and the guest's clock is
 set back afterwards (GetTickCount, timeGetTime, QPC and RDTSC do not move on: RDTSC reads the
@@ -741,6 +747,12 @@ later, as in rustcoil), backs up and restores the game
 folder's saves and settings (registry.txt, savestate, `Identity::game_files`; into `backups/`
 next to it, the replaced files backed up first) and starts the game (Play), then closes. Its
 own file: `launcher.cfg` (the image). The game's tools go in as extra tabs (`Launcher::tabs`).
+`Identity::game_files` takes names and endings (`*.sav`: saves under names the player gives
+them, `setup::matching`), so backups hold them. Every word of the launcher and the start
+window's fixed lines go through `Game::text` (a sentence's `{}` are filled in order: a
+translation keeps them, Granny's `src/german.rs` with its test); `setup`'s error messages are
+still English only. `--tab=2` shows a tab at the start (to look at one by screenshot: posted
+clicks do not reach the window).
 
 What it does is the kit's; how it looks is the game's: `launcher::Look` (fonts and style,
 background, panel, tabs, buttons, sections, dialogs), every method with egui's plain look as

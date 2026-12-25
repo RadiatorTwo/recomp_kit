@@ -86,7 +86,7 @@ fn start() -> u32 {
     let g = game::game();
     let id = game::id();
     splash::show();
-    splash::status("Looking for the game...");
+    splash::status(crate::game::text("Looking for the game..."));
     let found = match recomp::config::positional() {
         Some(p) => setup::check(Path::new(&p)).map(|_| PathBuf::from(p)),
         None => setup::game_exe(&setup::root()),
@@ -122,10 +122,10 @@ fn start() -> u32 {
     let all = Image::combine(&parts);
     let ranges = g.functions(&all);
     platform::dinput::start(); // gamepads are found while we compile
-    splash::status("Compiling the game...");
+    splash::status(crate::game::text("Compiling the game..."));
     recomp::jit::on_progress(compile_progress);
     let t = Instant::now();
-    splash::progress("Decoding the game's functions...", 0.0);
+    splash::progress(crate::game::text("Decoding the game's functions..."), 0.0);
     let mut code = Code::new(&all);
     let prog = Program::build(&mut code, &ranges);
     let smc = Smc::find(&prog, &mut code, &g.smc());
@@ -160,7 +160,7 @@ fn start() -> u32 {
     for (addr, e) in &st.failed {
         eprintln!("warning: function {addr:#x} not compiled: {e}");
     }
-    splash::progress("Starting the game...", 1.0);
+    splash::progress(crate::game::text("Starting the game..."), 1.0);
     let code = platform::run_game(&img, &dlls, dir);
 
     drop(compiled);
@@ -176,14 +176,20 @@ fn compile_progress(step: recomp::jit::Step, done: usize, total: usize) {
     let part = done as f32 / total.max(1) as f32;
     let (text, fill) = match step {
         Step::Lift => (
-            "Translating the game's code...".to_string(),
+            crate::game::text("Translating the game's code...").to_string(),
             0.15 + 0.25 * part,
         ),
         Step::Compile => (
-            format!("Compiling the game's code... {done} of {total} functions"),
+            // (a translation keeps the two `{}` in this order)
+            crate::game::text("Compiling the game's code... {} of {} functions")
+                .replacen("{}", &done.to_string(), 1)
+                .replacen("{}", &total.to_string(), 1),
             0.40 + 0.57 * part,
         ),
-        Step::Link => ("Linking the compiled code...".to_string(), 0.97),
+        Step::Link => (
+            crate::game::text("Linking the compiled code...").to_string(),
+            0.97,
+        ),
     };
     splash::progress(&text, fill);
 }

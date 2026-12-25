@@ -8,6 +8,7 @@
 //! key (default off): our box in Preferences (the game hides its own with Glide) and Alt+Enter
 //! set it; the window starts that way.
 
+use super::setting::Choice;
 use super::{advapi32, window};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -67,4 +68,28 @@ pub fn remember_fullscreen(on: bool) {
 pub fn set_fullscreen(on: bool) {
     remember_fullscreen(on);
     window::set_fullscreen(on);
+}
+
+/// How a 2D frame (the game's 640x480 screen) is enlarged to the window: REG_DWORD `Scaling`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scaling {
+    /// every pixel a square with hard edges, at any factor (a window pixel across an edge is
+    /// the mix by area)
+    Sharp,
+    /// whole factors only: the largest that fits, the rest of the window black
+    Whole,
+    /// bilinear
+    Smooth,
+}
+
+static SCALING: Choice = Choice::new("Scaling", &[0, 1, 2], 0);
+
+pub const SCALINGS: [Scaling; 3] = [Scaling::Sharp, Scaling::Whole, Scaling::Smooth];
+
+pub fn scaling() -> Scaling {
+    SCALINGS[SCALING.get() as usize]
+}
+
+pub fn set_scaling(s: Scaling) {
+    SCALING.set(SCALINGS.iter().position(|&x| x == s).unwrap_or(0) as u32);
 }

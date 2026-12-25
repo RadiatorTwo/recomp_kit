@@ -152,10 +152,23 @@ uniform sampler2D tex;
 uniform int words;
 uniform int flip;
 uniform float gamma;
+uniform int sharp;
 in vec2 uv;
 out vec4 color;
 void main() {
-    vec4 c = texture(tex, flip != 0 ? vec2(uv.x, 1.0 - uv.y) : uv);
+    vec2 p = flip != 0 ? vec2(uv.x, 1.0 - uv.y) : uv;
+    if (sharp != 0) {
+        // each texel a square with hard edges: a pixel of the window that lies inside one
+        // texel takes its colour alone, one across an edge the two (or four) by the area it
+        // covers of each (the texture is filtered linearly, so the place between two texel
+        // centres is the mix). At whole factors that is the texel itself.
+        vec2 size = vec2(textureSize(tex, 0));
+        vec2 t = p * size;
+        vec2 edge = floor(t + 0.5);
+        t = edge + clamp((t - edge) / fwidth(t), -0.5, 0.5);
+        p = t / size;
+    }
+    vec4 c = texture(tex, p);
     // 2D frames hold 0RGB/ARGB words: their bytes are B G R A
     if (words != 0) c = c.bgra;
     color = vec4(pow(c.rgb, vec3(1.0 / gamma)), c.a);
@@ -206,7 +219,8 @@ impl Gl {
         super::sysinfo::gl(&gl);
         let blit = compile(&gl, BLIT_VS, BLIT_FS);
         let vao = unsafe { gl.create_vertex_array() }.expect("GL vertex array");
-        let frame = texture(&gl, false);
+        // linear: `display::scaling` decides in the shader how a 2D frame is enlarged
+        let frame = texture(&gl, true);
         upload(&gl, frame, &vec![0; 640 * 480], 640, 480);
         let overlay = [texture(&gl, true), texture(&gl, true)];
         let video = texture(&gl, true);
@@ -590,7 +604,12 @@ fn paint(
         // rendered scenes have their first row at the bottom, uploaded frames at the top
         gl.uniform_1_i32(u("flip").as_ref(), !words as i32);
         gl.uniform_1_f32(u("gamma").as_ref(), gamma);
+        // a 2D frame keeps its pixels' hard edges unless the player wants it smooth; the
+        // program is shared with other threads' drawing, which knows nothing of this
+        let sharp = super::display::scaling() != super::display::Scaling::Smooth;
+        gl.uniform_1_i32(u("sharp").as_ref(), (words && sharp) as i32);
         gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        gl.uniform_1_i32(u("sharp").as_ref(), 0);
         // dialogs stay 4:3 over a wide picture
         let (sx, sw) = super::window::overlay_span(fw, fh);
         let (ox0, ox1) = (
@@ -634,7 +653,10 @@ fn paint(
             gl.uniform_1_i32(u("words").as_ref(), 1);
             gl.uniform_1_i32(u("flip").as_ref(), 0);
             gl.uniform_1_f32(u("gamma").as_ref(), 1.0);
+            // over a 2D frame the overlay's pixel letters are enlarged as the frame is
+            gl.uniform_1_i32(u("sharp").as_ref(), (words && sharp) as i32);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            gl.uniform_1_i32(u("sharp").as_ref(), 0);
             gl.disable(glow::BLEND);
         }
         gl.color_mask(true, true, true, true);

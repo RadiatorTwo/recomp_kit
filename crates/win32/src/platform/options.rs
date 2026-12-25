@@ -14,7 +14,7 @@
 //! The same menu shows the game's menu bar (`Menu::bar`, `Game::menu_bar`): its menus are the
 //! pages (Left / Right too), a command row (`Row::command`) does its command and closes it.
 
-use super::dialog::font::{FIRST, GLYPHS};
+use super::dialog::draw::glyph;
 use super::dialog::{OV_H, OV_W};
 use super::setting::Choice;
 use super::wheel::{self, DeviceControl};
@@ -160,7 +160,7 @@ impl Row {
         Row::choice(
             name,
             note,
-            move || (vec!["Off".into(), "On".into()], get() as usize),
+            move || (vec![word("Off").into(), word("On").into()], get() as usize),
             move |k| set(k == 1),
         )
     }
@@ -183,7 +183,7 @@ impl Row {
         match &self.kind {
             Kind::Choice(get, _) => Some(get()),
             Kind::Fullscreen => Some((
-                vec!["Off".into(), "On".into()],
+                vec![word("Off").into(), word("On").into()],
                 display::fullscreen() as usize,
             )),
             Kind::WindowSize => Some(size_choices(display)),
@@ -204,6 +204,26 @@ impl Row {
             Kind::Bind(..) | Kind::Learn(..) | Kind::Command(_) => {}
         }
     }
+}
+
+/// A word of the menu in the game's language (`Game::text`): the pages' titles, the rows'
+/// names and notes, the kit's own choices ("Off", "On", "Auto") and the help lines.
+pub fn word(english: &'static str) -> &'static str {
+    crate::game::text(english)
+}
+
+/// How a 2D game's screen is enlarged to the window (`display::scaling`).
+pub fn scaling() -> Row {
+    Row::choice(
+        "Scaling",
+        "Sharp: hard pixels at any size. Whole: whole factors only. Smooth: blurred",
+        || {
+            let names = ["Sharp", "Whole", "Smooth"].map(|n| word(n).to_string());
+            let cur = display::SCALINGS.iter().position(|&s| s == display::scaling());
+            (names.to_vec(), cur.unwrap_or(0))
+        },
+        |k| display::set_scaling(display::SCALINGS[k]),
+    )
 }
 
 /// The framework's own rows, for a game's display page.
@@ -628,7 +648,7 @@ fn size_choices(display: (u32, u32)) -> (Vec<String>, usize) {
     let v = window_sizes(display);
     let cur = display::chosen();
     let k = v.iter().position(|&z| z == cur).unwrap_or(0);
-    let text = |z: &Option<(u32, u32)>| z.map_or("Auto".into(), |(w, h)| format!("{w}x{h}"));
+    let text = |z: &Option<(u32, u32)>| z.map_or(word("Auto").into(), |(w, h)| format!("{w}x{h}"));
     (v.iter().map(text).collect(), k)
 }
 
@@ -722,7 +742,10 @@ impl Menu {
     fn choices(&self, r: &Row) -> (Vec<String>, usize) {
         match &r.kind {
             Kind::Choice(get, _) => get(),
-            Kind::Fullscreen => (vec!["Off".into(), "On".into()], self.fullscreen as usize),
+            Kind::Fullscreen => (
+                vec![word("Off").into(), word("On").into()],
+                self.fullscreen as usize,
+            ),
             Kind::WindowSize => size_choices(self.display),
             Kind::Bind(..) | Kind::Learn(..) | Kind::Command(_) => (Vec::new(), 0),
         }
@@ -960,7 +983,7 @@ impl Menu {
             if on {
                 cv.frame(t, pal().edge_hi);
             }
-            cv.label(t, page.title, if on { pal().text } else { pal().text_off }, 1, 2);
+            cv.label(t, word(page.title), if on { pal().text } else { pal().text_off }, 1, 2);
         }
         let rows = self.rows();
         let scale = self.scale();
@@ -976,20 +999,21 @@ impl Menu {
                 cv.frame(rr, pal().edge_hi);
             }
             let Some(r) = rows.get(k) else {
-                cv.label(rr, if self.bar { "Back" } else { "Close" }, pal().text, 1, scale);
+                let end = word(if self.bar { "Back" } else { "Close" });
+                cv.label(rr, end, pal().text, 1, scale);
                 continue;
             };
             if let Kind::Command(_) = &r.kind {
-                cv.label(rr, r.name, pal().text, 1, scale);
+                cv.label(rr, word(r.name), pal().text, 1, scale);
                 continue;
             }
-            cv.label([rr[0] + 12, rr[1], rr[2], rr[3]], r.name, pal().text, 0, scale);
+            cv.label([rr[0] + 12, rr[1], rr[2], rr[3]], word(r.name), pal().text, 0, scale);
             let v = value_rect(rr);
             if let Kind::Bind(text, ..) | Kind::Learn(text, ..) = &r.kind {
                 if self.capture == Some(k) {
                     let wait = match &r.kind {
-                        Kind::Learn(..) => "Move it...",
-                        _ => "Press...",
+                        Kind::Learn(..) => word("Move it..."),
+                        _ => word("Press..."),
                     };
                     cv.label(v, wait, pal().mark, 1, scale);
                 } else {
@@ -1020,11 +1044,12 @@ impl Menu {
             Some(r) => r.note,
             None => "",
         };
-        cv.label([p[0], p[3] - 46, p[2], p[3] - 30], note, pal().text_off, 1, 1);
+        cv.label([p[0], p[3] - 46, p[2], p[3] - 30], word(note), pal().text_off, 1, 1);
         let help = if self.bar {
-            "Arrows: choose   PgUp/PgDn: menu   Enter: take   Esc: back".to_string()
+            word("Arrows: choose   PgUp/PgDn: menu   Enter: take   Esc: back").to_string()
         } else {
-            format!("Arrows: choose and change   PgUp/PgDn: page   {key} or Esc: close")
+            let before = word("Arrows: choose and change   PgUp/PgDn: page");
+            format!("{before}   {key} {}", word("or Esc: close"))
         };
         cv.label([p[0], p[3] - 26, p[2], p[3] - 8], &help, pal().text_off, 1, 1);
         cv.px
@@ -1271,19 +1296,6 @@ fn over(p: u32, c: u32) -> u32 {
     }
     let mix = |sh: u32| (((c >> sh) & 0xff) * a + ((p >> sh) & 0xff) * (255 - a)) / 255 << sh;
     (a.max(p >> 24) << 24) | mix(16) | mix(8) | mix(0)
-}
-
-/// A character's glyph, its first column and width (None: blank, e.g. a space).
-fn glyph(ch: char) -> Option<(&'static [u8; 8], i32, i32)> {
-    let ch = if ch.is_ascii() { ch } else { '?' };
-    let g = GLYPHS.get((ch as u8).checked_sub(FIRST)? as usize)?;
-    let cols = g.iter().fold(0u8, |a, &b| a | b);
-    if cols == 0 {
-        return None;
-    }
-    let l = cols.trailing_zeros() as i32;
-    let r = 7 - cols.leading_zeros() as i32;
-    Some((g, l, r - l + 1))
 }
 
 /// Text's width at scale 1 (a pad control's picture at scale 2's size halved).
