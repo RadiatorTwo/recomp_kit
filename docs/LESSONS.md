@@ -874,3 +874,13 @@ From future_rust_cop's port (2026-11-24; the kit does not run there yet):
   and the game keeps them until its own end, long after the launcher's. A POD player's
   computer stopped with a blue screen whenever a game started by the launcher ended, never
   when started directly (POD's issue #14; the handles were the one lasting difference).
+- A game's first window need not be the one played in: Granny (CRUX, 1997) makes a disabled
+  popup of no size first (style 0x88000000, `DefWindowProc` its procedure), the owner of the
+  real window. Taken as the main window it swallows every click and key and the menu never
+  answers. The main window is the first top-level one that is not disabled
+  (`user32::becomes_main`). The sign: `--trace-msg` shows the mouse messages at a window
+  that only reaches `DefWindowProcA`.
+- A switch can have more cases than any limit guessed: Granny's script interpreter has 709.
+  Read to the 512th, the cases behind were never decoded and the game ended with "call to
+  unknown address" well into its first scene. A jump table ends at the first word that is no
+  code address or at decoded code; `discover::MAX_TABLE` only bounds a run of such words.

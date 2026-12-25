@@ -176,7 +176,7 @@ impl Func {
         loop {
             let slot = at + 4 * fwd.len() as u32;
             let mut t = code.img.u32(slot);
-            if fwd.len() > 512 || (!fwd.is_empty() && self.ins.contains(&slot)) {
+            if fwd.len() >= MAX_TABLE || (!fwd.is_empty() && self.ins.contains(&slot)) {
                 break;
             }
             if !code.img.is_code(t) {
@@ -192,6 +192,12 @@ impl Func {
         (out, span)
     }
 }
+
+/// The most entries a jump table is read for. A table ends at the first word that is no code
+/// address or at decoded code; this only bounds a run of such words. Granny's script
+/// interpreter (0x46282f) switches over 709 cases: with 512 the cases behind were never found
+/// ("call to unknown address").
+const MAX_TABLE: usize = 0x4000;
 
 pub struct Program {
     /// entry -> function

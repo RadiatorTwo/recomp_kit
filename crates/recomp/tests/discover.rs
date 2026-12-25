@@ -260,6 +260,50 @@ fn build_stops_at_table() {
     assert!(func.ins.contains(&case0) && func.ins.contains(&case1) && func.ins.contains(&(f + 19)));
 }
 
+/// A switch with more cases than 512 (Granny's script interpreter has 709): the cases behind
+/// the 512th are found too.
+#[test]
+fn a_big_table_is_read_whole() {
+    const CASES: u32 = 709;
+    let f = TEXT + 0x10;
+    let table = TEXT + 0x24;
+    let (common, last) = (TEXT + 0xc00, TEXT + 0xc10);
+    let mut text = vec![0xcc; 0x1000];
+    let mut put = |at: u32, b: &[u8]| text[(at - TEXT) as usize..][..b.len()].copy_from_slice(b);
+    put(f, &[0x3d]); // cmp eax, CASES - 1
+    put(f + 1, &(CASES - 1).to_le_bytes());
+    put(f + 5, &[0x77, 0x07]); // ja default
+    put(f + 7, &[0xff, 0x24, 0x85]); // jmp [eax*4 + table]
+    put(f + 10, &table.to_le_bytes());
+    put(f + 14, &[0xc3]); // default: ret
+    for k in 0..CASES {
+        let case = if k == CASES - 1 { last } else { common };
+        put(table + 4 * k, &case.to_le_bytes());
+    }
+    put(common, &[0xb8, 1, 0, 0, 0, 0xc3]);
+    put(last, &[0xb8, 2, 0, 0, 0, 0xc3]);
+    let img = Image {
+        relocs: None,
+        data: text,
+        base: 0x400000,
+        entry: f,
+        sections: vec![Section {
+            name: ".text".into(),
+            va: TEXT,
+            vsize: 0x1000,
+            raw: 0,
+            rsize: 0x1000,
+            exec: true,
+        }],
+    };
+    let mut code = Code::new(&img);
+    let prog = Program::build(&mut code, &[(f, last + 6, "f".into())]);
+    let func = &prog.fns[&f];
+    assert_eq!(func.table_bytes, vec![(table, table + 4 * CASES)]);
+    assert!(func.ins.contains(&common));
+    assert!(func.ins.contains(&last), "the last case was not found");
+}
+
 /// A word of data that points at the last byte of a backward `jne rel32` (ff) reads as
 /// `call far [edi+5Eh]` (ff 5f 5e) with the `pop edi; pop esi` after it: compiled 32-bit code
 /// has no far calls, so it is no function, and the real function around it (known only from

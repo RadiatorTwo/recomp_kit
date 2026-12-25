@@ -736,7 +736,7 @@ fn create_window_ex(c: &mut Cpu) -> u32 {
             props: BTreeMap::new(),
         };
         s.wins.insert(hwnd, win);
-        let first = s.main == 0 && a[8] == 0;
+        let first = becomes_main(s.main, a[8], a[3]);
         if first {
             s.main = hwnd;
             s.focus = hwnd;
@@ -788,6 +788,15 @@ fn create_window_ex(c: &mut Cpu) -> u32 {
         show(c, hwnd);
     }
     hwnd
+}
+
+const WS_DISABLED: u32 = 0x0800_0000;
+
+/// Does a new window become the main window (the one shown and given the input)? The first
+/// top-level window that takes input: a disabled one is a program's hidden owner window
+/// (Granny's first: a popup of no size, `DefWindowProc` its procedure), never the one played in.
+fn becomes_main(main: u32, parent: u32, style: u32) -> bool {
+    main == 0 && parent == 0 && style & WS_DISABLED == 0
 }
 
 fn show(c: &mut Cpu, hwnd: u32) {
@@ -1808,6 +1817,25 @@ fn validate_rect(c: &mut Cpu) -> u32 {
     validate(arg(c, 0));
     1
 }
+/// GetDoubleClickTime: Windows' usual half second.
+fn get_double_click_time(_c: &mut Cpu) -> u32 {
+    500
+}
+/// CloseWindow minimises a window: ours stays as it is.
+fn close_window(_c: &mut Cpu) -> u32 {
+    1
+}
+/// RedrawWindow: RDW_INVALIDATE marks the window for painting, RDW_UPDATENOW paints at once.
+fn redraw_window(c: &mut Cpu) -> u32 {
+    let (h, flags) = (arg(c, 0), arg(c, 3));
+    if flags & 0x1 != 0 {
+        invalidate(h);
+    }
+    if flags & 0x100 != 0 {
+        update_window(c);
+    }
+    1
+}
 /// UpdateWindow: WM_PAINT at once if the window needs painting.
 fn update_window(c: &mut Cpu) -> u32 {
     let h = arg(c, 0);
@@ -1966,6 +1994,9 @@ pub const IMPORTS: &[Import] = &[
     ("ShowOwnedPopups", 2, ret1),
     ("WinHelpA", 4, ret1),
     ("UpdateWindow", 1, update_window),
+    ("GetDoubleClickTime", 0, get_double_click_time),
+    ("CloseWindow", 1, close_window),
+    ("RedrawWindow", 4, redraw_window),
     ("SetWindowPos", 7, set_window_pos),
     ("GetWindowRect", 2, get_window_rect),
     ("GetWindowPlacement", 2, get_window_placement),
@@ -2140,6 +2171,15 @@ mod tests {
         // after the release a new press is queued, not folded
         q.push_back(msg(WM_KEYUP, 0x41, 0xc01e_0001));
         assert!(!fold_repeat(&mut q, WM_KEYDOWN, 0x41));
+    }
+
+    #[test]
+    fn a_disabled_owner_window_is_not_the_main_window() {
+        // Granny: a disabled popup first (0x88000000), then the game's window
+        assert!(!super::becomes_main(0, 0, 0x8800_0000));
+        assert!(super::becomes_main(0, 0, 0x8000_0000));
+        assert!(!super::becomes_main(0x10004, 0, 0x8000_0000));
+        assert!(!super::becomes_main(0, 0x10004, 0x4000_0000));
     }
 
     #[test]
