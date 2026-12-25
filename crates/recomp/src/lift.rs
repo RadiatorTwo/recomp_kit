@@ -44,6 +44,7 @@ pub struct Refs {
     pub mxcsr_rz: FuncRef,
     pub mxcsr_set: FuncRef,
     pub yield_: FuncRef,
+    pub catch: FuncRef,
     /// the address of `rt::POLL`, a symbol (not a constant: the code is cached, and the
     /// program's statics move from run to run)
     pub poll: GlobalValue,
@@ -815,7 +816,10 @@ impl<'a, 'f> Lifter<'a, 'f> {
         let mut rets = 0;
         for &a in &f.ins {
             let i = code.at(a)?;
+            // (a function that sets up an exception registration, fs:[0], keeps a frame of
+            // its own: `rt::rt_catch`)
             if unsupported(&i).is_some()
+                || i.segment_prefix() == Register::FS
                 || self.smc.imm.contains_key(&a)
                 || self.smc.disp.contains_key(&a)
                 || self.smc.variants.contains_key(&a)
@@ -938,6 +942,8 @@ impl<'a, 'f> Lifter<'a, 'f> {
     }
 
     fn call_to(&mut self, i: &Instruction, tgt: Value, known: Option<u32>) {
+        // the stack pointer before the call: what is below it is the called function's
+        let esp = self.reg(4);
         let ret = self.iconst(I32, i.next_ip32() as i64);
         self.push32(ret);
         self.store_state();
@@ -951,16 +957,37 @@ impl<'a, 'f> Lifter<'a, 'f> {
                 .ins()
                 .call_indirect(self.refs.guest_sig, fp, &[self.cpu]);
         }
+        let (back, out, leave, resume, on) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        for cold in [out, leave, resume] {
+            self.b.set_cold_block(cold);
+        }
+        self.b.ins().jump(back, &[]);
+        self.b.switch_to_block(back);
         self.load_state();
-        // an event handler asked to stop: return all the way out
+        // an event handler asked to stop: return all the way out, or, when the called
+        // function caught an exception, run the rest of it and go on here (`rt_catch`)
         let stop = self
             .b
             .ins()
             .load(I32, mf(), self.cpu, offset_of!(Cpu, stop) as i32);
-        let (out, on) = (self.b.create_block(), self.b.create_block());
         self.b.ins().brif(stop, out, &[], on, &[]);
         self.b.switch_to_block(out);
+        let call = self.b.ins().call(self.refs.catch, &[self.cpu, esp]);
+        let fp = self.b.inst_results(call)[0];
+        self.b.ins().brif(fp, resume, &[], leave, &[]);
+        self.b.switch_to_block(leave);
         self.b.ins().return_(&[]);
+        self.b.switch_to_block(resume);
+        self.b
+            .ins()
+            .call_indirect(self.refs.guest_sig, fp, &[self.cpu]);
+        self.b.ins().jump(back, &[]);
         self.b.switch_to_block(on);
     }
 

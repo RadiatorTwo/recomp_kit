@@ -24,6 +24,16 @@ pub struct Settings {
     pub image: String,
     /// the detailed performance log: where the game's time goes, every 2 s in its log
     pub perf_log: bool,
+    /// the images of a game with several CDs, in `Identity::discs`' order ("" for none)
+    pub discs: Vec<String>,
+}
+
+/// More lines `disc<n>=` than any game has CDs are not read.
+const MOST_DISCS: usize = 99;
+
+/// What keeps the game from starting: the first CD of `labels` without an image.
+pub fn missing_disc(labels: &[&str], discs: &[String]) -> Option<usize> {
+    (0..labels.len()).find(|&k| discs.get(k).is_none_or(|d| d.trim().is_empty()))
 }
 
 impl Settings {
@@ -34,6 +44,15 @@ impl Settings {
             match line.split_once('=') {
                 Some(("image", v)) => r.image = v.trim_end_matches('\r').to_string(),
                 Some(("perf_log", v)) => r.perf_log = v.trim_end_matches('\r') == "1",
+                Some((key, v)) => {
+                    let n = key.strip_prefix("disc").and_then(|n| n.parse::<usize>().ok());
+                    if let Some(n) = n.filter(|n| (1..=MOST_DISCS).contains(n)) {
+                        if r.discs.len() < n {
+                            r.discs.resize(n, String::new());
+                        }
+                        r.discs[n - 1] = v.trim_end_matches('\r').to_string();
+                    }
+                }
                 _ => {}
             }
         }
@@ -42,11 +61,17 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         // a value cannot hold a line break
-        format!(
+        let one_line = |v: &str| v.replace(['\r', '\n'], " ");
+        let mut text = format!(
             "image={}\nperf_log={}\n",
-            self.image.replace(['\r', '\n'], " "),
+            one_line(&self.image),
             self.perf_log as u8
-        )
+        );
+        // as `win32::setup::saved_discs` reads them
+        for (k, d) in self.discs.iter().enumerate() {
+            text += &format!("disc{}={}\n", k + 1, one_line(d));
+        }
+        text
     }
 
     /// The settings in `dir` (the defaults when there are none).
@@ -212,6 +237,46 @@ mod tests {
         d
     }
 
+    #[test]
+    fn discs_round_trip() {
+        let s = Settings {
+            image: "a".into(),
+            perf_log: true,
+            discs: vec![
+                r"C:\My Games\CD 1\The Game (Germany) (Disc 1).cue".into(),
+                String::new(),
+                r"D:\Spiele\Übung\3.cue".into(),
+                String::new(),
+            ],
+        };
+        assert_eq!(Settings::parse(&s.to_text()), s);
+        let dir = temp("discs");
+        s.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir), s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discs_of_an_old_or_odd_file() {
+        assert!(Settings::parse("image=x\nperf_log=0\n").discs.is_empty());
+        // a line left out is an empty place; what is no number or 0 is passed over
+        let s = Settings::parse("disc3=c\r\ndisc1=a\ndisc0=z\ndiscx=y\n");
+        assert_eq!(s.discs, ["a", "", "c"]);
+        // a file someone wrote by hand cannot make the list endless
+        assert!(Settings::parse("disc4000000000=a\n").discs.is_empty());
+    }
+
+    #[test]
+    fn missing_disc_names_the_first() {
+        let l = ["A", "B", "C"];
+        let d = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(missing_disc(&l, &d(&["x", "", ""])), Some(1));
+        assert_eq!(missing_disc(&l, &d(&["x"])), Some(1));
+        assert_eq!(missing_disc(&l, &d(&["x", " ", "z"])), Some(1));
+        assert_eq!(missing_disc(&l, &d(&["x", "y", "z"])), None);
+        assert_eq!(missing_disc(&[], &[]), None);
+    }
+
     const FILES: [&str; 3] = ["registry.txt", "savestate.bin", "save.cfg"];
 
     #[test]
@@ -221,6 +286,7 @@ mod tests {
         let s = Settings {
             image: r"C:\Games\The Game.iso".into(),
             perf_log: true,
+            ..Default::default()
         };
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), s);
@@ -229,6 +295,7 @@ mod tests {
         let s = Settings {
             image: "a\nimage=b".into(),
             perf_log: false,
+            ..Default::default()
         };
         assert_eq!(Settings::parse(&s.to_text()).image, "a image=b");
         std::fs::remove_dir_all(dir).unwrap();

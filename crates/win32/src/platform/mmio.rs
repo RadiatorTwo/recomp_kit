@@ -3,7 +3,8 @@
 //! mmioGetInfo / mmioAdvance give a buffer of our own for reading through it. Writing is only
 //! inside the game folder.
 
-use super::{Import, alloc, arg, cstr, host_path, log, mem};
+use super::vfs::{self, GuestFile, Place};
+use super::{Import, alloc, arg, cstr, log, mem};
 use recomp::rt::Cpu;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -23,7 +24,7 @@ const MMIO_DIRTY: u32 = 0x1000_0000;
 const BUF_SIZE: u32 = 0x1_0000;
 
 struct File {
-    f: std::fs::File,
+    f: GuestFile,
     /// the guest buffer of mmioGetInfo, and the file position its first byte came from
     buf: u32,
     buf_at: u64,
@@ -42,8 +43,22 @@ fn fourcc(s: &[u8; 4]) -> u32 {
 /// mmioOpenA(name, info, flags): reading, or writing inside the game folder.
 fn mmio_open(c: &mut Cpu) -> u32 {
     let (name, flags) = (cstr(arg(c, 0)), arg(c, 2));
-    let path = host_path(&name);
     let write = flags & (MMIO_WRITE | MMIO_READWRITE) != 0 || flags & MMIO_CREATE != 0;
+    let path = match vfs::resolve(&name) {
+        Place::Host(p) => p,
+        // a file in a CD image: read where it lies
+        Place::Image { disc, path } => {
+            let found = if write { None } else { vfs::open(disc, &path) };
+            let Some(f) = found else {
+                log!("mmioOpenA {name}: CD {} {path}: cannot open", disc + 1);
+                return 0;
+            };
+            if super::trace_api() {
+                log!("mmioOpenA {name}: CD {} {path}", disc + 1);
+            }
+            return add(GuestFile::Image(f));
+        }
+    };
     let opened = if write {
         if !super::kernel32::inside_game(&path) {
             log!("mmioOpenA {name}: writing outside the game folder refused");
@@ -64,6 +79,11 @@ fn mmio_open(c: &mut Cpu) -> u32 {
         }
         return 0;
     };
+    add(GuestFile::Host(f))
+}
+
+/// A new handle for an opened file.
+fn add(f: GuestFile) -> u32 {
     let mut t = files();
     let h = t.keys().next_back().map_or(0x4d00, |k| k + 4);
     t.insert(
@@ -89,7 +109,7 @@ fn mmio_close(c: &mut Cpu) -> u32 {
     }
 }
 
-fn read_into(f: &mut std::fs::File, dst: &mut [u8]) -> usize {
+fn read_into(f: &mut GuestFile, dst: &mut [u8]) -> usize {
     let mut got = 0;
     while got < dst.len() {
         match f.read(&mut dst[got..]) {
@@ -140,7 +160,7 @@ fn mmio_seek(c: &mut Cpu) -> u32 {
 }
 
 /// A chunk's id and size, and where its data starts (after the 8 bytes read).
-fn read_chunk_header(f: &mut std::fs::File) -> Option<(u32, u32, u64)> {
+fn read_chunk_header(f: &mut GuestFile) -> Option<(u32, u32, u64)> {
     let mut h = [0u8; 8];
     (read_into(f, &mut h) == 8).then_some(())?;
     let pos = f.stream_position().ok()?;

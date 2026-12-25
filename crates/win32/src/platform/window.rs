@@ -65,6 +65,10 @@ struct App {
     cursor_caught: bool,
     /// the cursor as last set on the window: hidden
     cursor_hidden: bool,
+    /// the cursor the game chose (SetCursor), and the size it was given to the window at
+    /// (0: not yet)
+    game_cursor: GameCursor,
+    game_cursor_scale: u32,
     /// a gamepad chooses in the menu (its frame shows the item; the cursor is hidden)
     pad_focus: bool,
     /// where the next picture goes (a mark of --record, F11)
@@ -99,6 +103,54 @@ static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
 /// again. Any thread.
 pub fn hide_cursor(hidden: bool) {
     CURSOR_HIDDEN.store(hidden, Ordering::Relaxed);
+}
+
+/// A cursor of the game's own: RGBA bytes, rows from the top, and its hot spot.
+pub struct CursorImage {
+    pub rgba: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+    pub hot: (u32, u32),
+}
+
+/// What SetCursor chose.
+pub enum GameCursor {
+    /// the system's arrow
+    Arrow,
+    /// no cursor over the window
+    None,
+    Image(CursorImage),
+}
+
+/// The cursor the game set since the last pump.
+static GAME_CURSOR: Mutex<Option<GameCursor>> = Mutex::new(None);
+
+/// Show this cursor over the window from the next pump on (any thread).
+pub fn set_cursor(cursor: GameCursor) {
+    *GAME_CURSOR.lock().unwrap() = Some(cursor);
+}
+
+/// `image` with every pixel `k` times as wide and high, as a cursor for winit. None when it is
+/// empty, too large, or not `w * h` pixels.
+fn cursor_source(image: &CursorImage, k: u32) -> Option<winit::window::CustomCursorSource> {
+    let (w, h) = (image.w as usize, image.h as usize);
+    let k = k.max(1) as usize;
+    if w == 0 || h == 0 || image.rgba.len() != w * h * 4 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(w * h * 4 * k * k);
+    for y in 0..h * k {
+        let row = &image.rgba[(y / k) * w * 4..][..w * 4];
+        for px in row.chunks_exact(4) {
+            for _ in 0..k {
+                out.extend_from_slice(px);
+            }
+        }
+    }
+    let size = |v: usize| u16::try_from(v * k).ok();
+    let hot = |v: u32, n: usize| size((v as usize).min(n - 1));
+    winit::window::CustomCursor::from_rgba(out, size(w)?, size(h)?, hot(image.hot.0, w)?, hot(image.hot.1, h)?)
+        .ok()
 }
 
 /// The game draws its own cursor where the mouse is (a menu): the hidden cursor is not caught.
@@ -153,6 +205,8 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> R {
                     focused: true,
                     cursor_caught: false,
                     cursor_hidden: false,
+                    game_cursor: GameCursor::Arrow,
+                    game_cursor_scale: 0,
                     pad_focus: false,
                     mark_shot: None,
                     options: None,
@@ -1756,6 +1810,43 @@ impl App {
         }
     }
 
+    /// Give the window the cursor the game chose, as large as the picture makes a pixel of the
+    /// game's screen (whole steps: a cursor's pixels stay sharp).
+    fn show_game_cursor(&mut self, el: &ActiveEventLoop) {
+        let Some(win) = &self.window else { return };
+        let new = GAME_CURSOR.lock().unwrap().take();
+        let size = win.inner_size();
+        let (w, h) = self
+            .gl
+            .as_ref()
+            .map_or((640, 480), |g| (g.shown.1, g.shown.2));
+        let (_, _, s) = fit(w, h, size.width.max(1), size.height.max(1));
+        let screen_h = SCREEN.lock().unwrap().map_or(h, |(_, sh)| sh);
+        let scale = ((s * h as f64 / screen_h.max(1) as f64).round() as u32).clamp(1, 16);
+        if new.is_none() && scale == self.game_cursor_scale {
+            return;
+        }
+        if let Some(c) = new {
+            self.game_cursor = c;
+        }
+        self.game_cursor_scale = scale;
+        let clear = CursorImage {
+            rgba: vec![0; 4],
+            w: 1,
+            h: 1,
+            hot: (0, 0),
+        };
+        let source = match &self.game_cursor {
+            GameCursor::Arrow => None,
+            GameCursor::None => cursor_source(&clear, 1),
+            GameCursor::Image(i) => cursor_source(i, scale),
+        };
+        match source {
+            Some(s) => win.set_cursor(el.create_custom_cursor(s)),
+            None => win.set_cursor(winit::window::CursorIcon::Default),
+        }
+    }
+
     /// The cursor in frame pixels.
     fn frame_pos(&self) -> (i32, i32) {
         let Some(win) = &self.window else {
@@ -1787,6 +1878,7 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.create(el);
+        self.show_game_cursor(el);
     }
 
     fn device_event(

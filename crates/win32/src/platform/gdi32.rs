@@ -13,13 +13,28 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub const SCREEN_DC: u32 = 0xdc00;
 
 fn get_device_caps(c: &mut Cpu) -> u32 {
-    match arg(c, 1) {
-        8 => DESKTOP_W,  // HORZRES
-        10 => DESKTOP_H, // VERTRES
-        12 => 16,        // BITSPIXEL
-        14 => 1,         // PLANES
-        88 | 90 => 96,   // LOGPIXELSX/Y
-        116 => 60,       // VREFRESH
+    device_caps(arg(c, 1), super::ddraw::display_mode())
+}
+
+/// GetDeviceCaps' answer for the screen in the display mode the game set (None: the
+/// desktop's, 16 bits). At 8 bits the screen has a palette of 256 colours, 20 of them the
+/// system's: a game made for such a screen asks for exactly that and ends otherwise (Granny:
+/// SIZEPALETTE must be 256).
+fn device_caps(index: u32, mode: Option<(u32, u32, u32)>) -> u32 {
+    let (w, h, bpp) = mode.unwrap_or((DESKTOP_W, DESKTOP_H, 16));
+    let palette = bpp == 8;
+    match index {
+        8 => w,                                   // HORZRES
+        10 => h,                                  // VERTRES
+        12 => bpp,                                // BITSPIXEL
+        14 => 1,                                  // PLANES
+        24 => if palette { 20 } else { u32::MAX }, // NUMCOLORS (-1: more than 8 bits)
+        38 if palette => 0x100,                   // RASTERCAPS: RC_PALETTE
+        88 | 90 => 96,                            // LOGPIXELSX/Y
+        104 if palette => 256,                    // SIZEPALETTE
+        106 if palette => 20,                     // NUMRESERVED
+        108 if palette => 18,                     // COLORRES
+        116 => 60,                                // VREFRESH
         _ => 0,
     }
 }
@@ -70,7 +85,79 @@ pub enum Obj {
     Bitmap(u32),
     /// a DIB section: its pixels in guest memory, rows from the top
     Dib(Dib),
-    Region,
+    /// a rectangle: left, top, right, bottom
+    Region([i32; 4]),
+    /// a bitmap made from pixels in the screen's format (CreateBitmap); the pixels: `DDBS`
+    Ddb(Ddb),
+}
+
+/// A device-dependent bitmap's size and bits a pixel. Its rows are padded to 16 bits and go
+/// from the top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ddb {
+    pub w: u32,
+    pub h: u32,
+    pub bpp: u32,
+}
+
+impl Ddb {
+    /// Bytes a row.
+    fn stride(&self) -> u32 {
+        (self.w * self.bpp).div_ceil(16) * 2
+    }
+}
+
+/// The pixels of the bitmaps of CreateBitmap, by handle.
+static DDBS: Mutex<BTreeMap<u32, Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+/// A bitmap of CreateBitmap and a copy of its pixels.
+pub fn ddb(h: u32) -> Option<(Ddb, Vec<u8>)> {
+    match obj(h)? {
+        Obj::Ddb(d) => Some((d, DDBS.lock().unwrap().get(&h)?.clone())),
+        _ => None,
+    }
+}
+
+/// A new bitmap with the pixels at `bits` in guest memory, `from` bytes a row there (0: none
+/// given, the bitmap is black). 0 for a size or depth there is not.
+fn new_ddb(d: Ddb, bits: u32, from: u32) -> u32 {
+    if d.w == 0 || d.h == 0 || d.w > 0x4000 || d.h > 0x4000 || !matches!(d.bpp, 1 | 4 | 8 | 16 | 24 | 32) {
+        return 0;
+    }
+    let stride = d.stride() as usize;
+    let mut px = vec![0u8; stride * d.h as usize];
+    if bits != 0 {
+        let n = stride.min(from as usize);
+        for y in 0..d.h as usize {
+            px[y * stride..y * stride + n]
+                .copy_from_slice(mem().slice(bits + y as u32 * from, n));
+        }
+    }
+    let h = new_obj(Obj::Ddb(d));
+    DDBS.lock().unwrap().insert(h, px);
+    h
+}
+
+/// CreateBitmap(width, height, planes, bits a pixel, pixels): the pixels are copied.
+fn create_bitmap(c: &mut Cpu) -> u32 {
+    let d = Ddb {
+        w: arg(c, 0),
+        h: arg(c, 1),
+        bpp: arg(c, 2) * arg(c, 3),
+    };
+    new_ddb(d, arg(c, 4), d.stride())
+}
+
+/// CreateBitmapIndirect(BITMAP*: type, width, height, bytes a row, planes, bits a pixel,
+/// pixels).
+fn create_bitmap_indirect(c: &mut Cpu) -> u32 {
+    let (m, p) = (mem(), arg(c, 0));
+    let d = Ddb {
+        w: m.rd32(p + 4),
+        h: m.rd32(p + 8),
+        bpp: m.rd16(p + 16) as u32 * m.rd16(p + 18) as u32,
+    };
+    new_ddb(d, m.rd32(p + 20), m.rd32(p + 12))
 }
 
 /// A device context's state. Objects 0: the defaults.
@@ -85,6 +172,9 @@ pub struct Dc {
     pub bk: u32,
     pub bk_mode: u32,
     pub align: u32,
+    /// SelectClipRgn's rectangle in the DC's coordinates (None: all of it). Kept, not yet
+    /// drawn by: nothing we draw into a DC reaches past its window or bitmap
+    pub clip: Option<[i32; 4]>,
 }
 
 impl Dc {
@@ -118,7 +208,8 @@ impl Obj {
             Obj::Palette => 5,
             Obj::Font(_) => 6,
             Obj::Bitmap(_) | Obj::Dib(_) => 7,
-            Obj::Region => 8,
+            Obj::Region(_) => 8,
+            Obj::Ddb(_) => 7,
         }
     }
 }
@@ -137,14 +228,13 @@ pub fn new_obj(o: Obj) -> u32 {
 }
 
 pub fn obj(h: u32) -> Option<Obj> {
-    if h == SCREEN_DC {
-        return Some(Obj::Dc(Dc::new()));
-    }
-    OBJECTS
+    let found = OBJECTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&h)
-        .copied()
+        .copied();
+    // the screen's DC before anything was set in it (`with_dc`)
+    found.or((h == SCREEN_DC).then(|| Obj::Dc(Dc::new())))
 }
 
 fn create_solid_brush(c: &mut Cpu) -> u32 {
@@ -199,11 +289,12 @@ fn create_compatible_dc(_: &mut Cpu) -> u32 {
 
 /// A DC's state, changed by `f`; what `f` returns (0 for no DC).
 fn with_dc(dc: u32, f: impl FnOnce(&mut Dc) -> u32) -> u32 {
-    match OBJECTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(&dc)
-    {
+    let mut g = OBJECTS.lock().unwrap_or_else(|e| e.into_inner());
+    // the screen's DC is always there; its state is kept from its first change on
+    if dc == SCREEN_DC {
+        g.entry(dc).or_insert(Obj::Dc(Dc::new()));
+    }
+    match g.get_mut(&dc) {
         Some(Obj::Dc(d)) => f(d),
         _ => 0,
     }
@@ -541,7 +632,7 @@ fn select_object(c: &mut Cpu) -> u32 {
         return 0x6600;
     };
     let (slot, default) = match kind {
-        Some(Obj::Bitmap(_) | Obj::Dib(_)) => (&mut d.bitmap, 0x6680),
+        Some(Obj::Bitmap(_) | Obj::Dib(_) | Obj::Ddb(_)) => (&mut d.bitmap, 0x6680),
         Some(Obj::Brush(_)) => (&mut d.brush, STOCK),
         Some(Obj::Pen(_)) => (&mut d.pen, STOCK + 4 * 7),
         Some(Obj::Font(_)) => (&mut d.font, STOCK + 4 * 13),
@@ -664,6 +755,7 @@ fn delete_object(c: &mut Cpu) -> u32 {
         .unwrap_or_else(|e| e.into_inner())
         .remove(&h)
         .is_some();
+    DDBS.lock().unwrap().remove(&h);
     (gone || delete_palette(h)) as u32
 }
 
@@ -768,6 +860,17 @@ fn get_object(c: &mut Cpu) -> u32 {
             m.wr32(p + 20, info + m.rd32(info) + 4 * colors);
             24
         }
+        Some(Obj::Ddb(d)) if n >= 24 => {
+            // BITMAP; the pixels are not in the game's memory
+            m.wr32(p, 0);
+            m.wr32(p + 4, d.w);
+            m.wr32(p + 8, d.h);
+            m.wr32(p + 12, d.stride());
+            m.wr16(p + 16, 1);
+            m.wr16(p + 18, d.bpp as u16);
+            m.wr32(p + 20, 0);
+            24
+        }
         Some(Obj::Dib(d)) if n >= 24 => {
             // BITMAP with the pixels' address; DIBSECTION (84 bytes) adds the header (top-down,
             // as kept), the 16-bit masks, no section
@@ -852,6 +955,73 @@ fn select_palette(c: &mut Cpu) -> u32 {
         .unwrap()
         .insert(dc, pal)
         .unwrap_or(DEFAULT_PALETTE)
+}
+
+/// The system palette (256 times 0RGB): the colours of a screen of 8 bits, as the game's
+/// palettes were realised on it. None: nothing was realised yet.
+static SYSTEM_PALETTE: Mutex<Option<Vec<u32>>> = Mutex::new(None);
+
+/// The screen's colours by GDI (see `SYSTEM_PALETTE`).
+pub fn system_palette() -> Option<Vec<u32>> {
+    SYSTEM_PALETTE.lock().unwrap().clone()
+}
+
+/// A logical palette put into the system palette, entry k as colour k (a game's palette is
+/// never mixed with a desktop's here: each of its colours shows as it set it): how many of the
+/// system's colours changed.
+fn realize(logical: &[u32], system: &mut [u32]) -> u32 {
+    let mut changed = 0;
+    for (s, &l) in system.iter_mut().zip(logical) {
+        changed += (*s != l) as u32;
+        *s = l;
+    }
+    changed
+}
+
+/// RealizePalette(dc): the palette selected into a screen's device context becomes the
+/// screen's colours, when the screen has a palette (a memory DC's is only its own); returns
+/// how many colours changed.
+fn realize_palette(c: &mut Cpu) -> u32 {
+    let dc = arg(c, 0);
+    if dc != SCREEN_DC || !matches!(super::ddraw::display_mode(), Some((_, _, 8))) {
+        return 0;
+    }
+    let Some(logical) = SELECTED
+        .lock()
+        .unwrap()
+        .get(&dc)
+        .and_then(|h| PALETTES.lock().unwrap().get(h).cloned())
+    else {
+        return 0;
+    };
+    let changed = {
+        let mut system = SYSTEM_PALETTE.lock().unwrap();
+        realize(&logical, system.get_or_insert_with(|| vec![0; 256]))
+    };
+    if changed != 0 {
+        super::ddraw::system_palette_changed();
+        super::cursor::palette_changed();
+    }
+    changed
+}
+
+/// GetSystemPaletteEntries(dc, first, count, PALETTEENTRY*): the screen's colours, on a
+/// screen with a palette; 0 on any other. Without a buffer: how many there are.
+fn get_system_palette_entries(c: &mut Cpu) -> u32 {
+    let (first, n, out) = (arg(c, 1), arg(c, 2), arg(c, 3));
+    if !matches!(super::ddraw::display_mode(), Some((_, _, 8))) {
+        return 0;
+    }
+    if out == 0 {
+        return 256;
+    }
+    let system = system_palette().unwrap_or_else(|| vec![0; 256]);
+    let n = n.min(256u32.saturating_sub(first));
+    for k in 0..n {
+        let rgb = system[(first + k) as usize];
+        mem().wr32(out + 4 * k, (rgb >> 16) & 0xff | rgb & 0xff00 | (rgb & 0xff) << 16);
+    }
+    n
 }
 
 /// DeleteObject of a palette.
@@ -1012,14 +1182,45 @@ fn draw_dib(dc: u32, r: [i32; 8], bits: u32, bmi: u32, usage: u32) -> u32 {
     hs.unsigned_abs()
 }
 
-/// GetSystemPaletteUse(dc): SYSPAL_STATIC.
+/// How the game uses the system palette: SYSPAL_STATIC (1, the 20 system colours stay) or
+/// SYSPAL_NOSTATIC (2, all but black and white are the game's). Only kept: a game's palette
+/// is never mixed with a desktop's here, each of its 256 colours shows as it set it.
+static SYSTEM_PALETTE_USE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// GetSystemPaletteUse(dc).
 fn get_system_palette_use(_: &mut Cpu) -> u32 {
-    1
+    SYSTEM_PALETTE_USE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// SetSystemPaletteUse(dc, use): the use before; SYSPAL_ERROR (0) for a use there is not.
+fn set_system_palette_use(c: &mut Cpu) -> u32 {
+    match arg(c, 1) {
+        u @ 1..=3 => SYSTEM_PALETTE_USE.swap(u, std::sync::atomic::Ordering::Relaxed),
+        _ => 0,
+    }
 }
 
 /// SetStretchBltMode(dc, mode): the mode before (BLACKONWHITE).
 fn set_stretch_blt_mode(_: &mut Cpu) -> u32 {
     1
+}
+
+/// SelectClipRgn(dc, region): the DC keeps a copy of the region (0: none). SIMPLEREGION (2),
+/// NULLREGION (1) for an empty rectangle, ERROR (0) for a handle that is none of ours.
+fn select_clip_rgn(c: &mut Cpu) -> u32 {
+    let (dc, region) = (arg(c, 0), arg(c, 1));
+    let clip = match obj(region) {
+        Some(Obj::Region(r)) => Some(r),
+        None if region == 0 => None,
+        _ => return 0,
+    };
+    with_dc(dc, |d| {
+        d.clip = clip;
+        match clip {
+            Some([l, t, r, b]) if l >= r || t >= b => 1,
+            _ => 2,
+        }
+    })
 }
 
 /// CreateCompatibleBitmap(dc, w, h): not drawn into yet.
@@ -1038,11 +1239,12 @@ fn set_pixel(c: &mut Cpu) -> u32 {
 }
 
 pub const IMPORTS: &[Import] = &[
-    // palettes: the display has true colour, there is nothing to realise
+    // palettes: only a game that set the display to 8 bits has a screen to realise them on
     ("CreatePalette", 1, create_palette),
     ("SelectPalette", 3, select_palette),
-    ("RealizePalette", 1, super::ret0),
+    ("RealizePalette", 1, realize_palette),
     ("GetSystemPaletteUse", 1, get_system_palette_use),
+    ("SetSystemPaletteUse", 2, set_system_palette_use),
     ("SetStretchBltMode", 2, set_stretch_blt_mode),
     // not drawn yet (Smacker's DIB path, unused while it blits with DirectDraw)
     ("CreateCompatibleBitmap", 3, create_compatible_bitmap),
@@ -1052,7 +1254,7 @@ pub const IMPORTS: &[Import] = &[
     // ExtEscape(dc, escape, ...): no driver escapes (0: not supported)
     ("ExtEscape", 6, super::ret0),
     ("GetDeviceCaps", 2, get_device_caps),
-    ("GetSystemPaletteEntries", 4, |_| 0), // no palette device: no entries
+    ("GetSystemPaletteEntries", 4, get_system_palette_entries),
     ("GetTextMetricsA", 2, get_text_metrics),
     ("GetStockObject", 1, get_stock_object),
     ("CreateFontA", 14, create_font),
@@ -1067,7 +1269,14 @@ pub const IMPORTS: &[Import] = &[
     ("CreateDIBSection", 6, create_dib_section),
     ("DeleteObject", 1, delete_object),
     // regions only for the update region, which is always empty (GetUpdateRgn)
-    ("CreateRectRgn", 4, |_| new_obj(Obj::Region)),
+    ("CreateRectRgn", 4, |c| new_obj(Obj::Region([0, 1, 2, 3].map(|k| arg(c, k) as i32)))),
+    ("CreateRectRgnIndirect", 1, |c| {
+        let m = mem();
+        new_obj(Obj::Region([0, 4, 8, 12].map(|o| m.rd32(arg(c, 0) + o) as i32)))
+    }),
+    ("SelectClipRgn", 2, select_clip_rgn),
+    ("CreateBitmap", 5, create_bitmap),
+    ("CreateBitmapIndirect", 1, create_bitmap_indirect),
     ("GetRegionData", 3, get_region_data),
     ("TextOutA", 5, text_out),
     ("ExtTextOutA", 8, ext_text_out),
@@ -1092,3 +1301,50 @@ pub const IMPORTS: &[Import] = &[
     ("SetBkMode", 2, set_bk_mode),
     ("SetTextColor", 2, set_text_color),
 ];
+
+#[cfg(test)]
+mod device_caps_tests {
+    use super::*;
+
+    #[test]
+    fn the_screens_dc_keeps_what_is_set_in_it() {
+        assert_eq!(dc_state(SCREEN_DC).clip, None);
+        assert_eq!(with_dc(SCREEN_DC, |d| { d.clip = Some([0, 0, 640, 480]); 2 }), 2);
+        assert_eq!(dc_state(SCREEN_DC).clip, Some([0, 0, 640, 480]));
+        assert_eq!(with_dc(SCREEN_DC, |d| { d.clip = None; 2 }), 2);
+        assert_eq!(dc_state(SCREEN_DC).clip, None);
+        // a handle that is no DC
+        assert_eq!(with_dc(new_obj(Obj::Region([0, 0, 1, 1])), |_| 2), 0);
+    }
+
+    #[test]
+    fn a_realised_palette_is_the_screen_s_colours() {
+        let mut system = vec![0; 256];
+        let logical: Vec<u32> = (0..256).map(|k| k * 0x010101).collect();
+        // colour 0 is black already
+        assert_eq!(realize(&logical, &mut system), 255);
+        assert_eq!(system, logical);
+        assert_eq!(realize(&logical, &mut system), 0);
+        // a shorter palette: the first colours, the rest stay
+        assert_eq!(realize(&[0xff0000, 0x010101, 0x00ff00], &mut system), 2);
+        assert_eq!(system[..4], [0xff0000, 0x010101, 0x00ff00, 0x030303]);
+    }
+
+    #[test]
+    fn the_screen_answers_by_the_mode_the_game_set() {
+        // the desktop: no palette
+        assert_eq!(device_caps(12, None), 16);
+        assert_eq!(device_caps(104, None), 0);
+        assert_eq!(device_caps(38, None) & 0x100, 0);
+        assert_eq!(device_caps(8, None), DESKTOP_W);
+        // 640x480 at 8 bits: a palette of 256 colours
+        let mode = Some((640, 480, 8));
+        assert_eq!((device_caps(8, mode), device_caps(10, mode)), (640, 480));
+        assert_eq!(device_caps(12, mode), 8);
+        assert_eq!(device_caps(104, mode), 256);
+        assert_eq!(device_caps(106, mode), 20);
+        assert_eq!(device_caps(38, mode) & 0x100, 0x100);
+        // 16 bits set by the game: none
+        assert_eq!(device_caps(104, Some((640, 480, 16))), 0);
+    }
+}

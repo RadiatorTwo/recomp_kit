@@ -98,6 +98,47 @@ static DD: Mutex<DirectDraw> = Mutex::new(DirectDraw {
     primary: 0,
 });
 
+/// The palette the screen shows now (256 times 0RGB): the primary surface's, or without one
+/// what the game realised by GDI; black with neither.
+pub fn screen_palette() -> Vec<u32> {
+    let d = dd();
+    d.surfaces
+        .get(&d.primary)
+        .and_then(|s| d.palette_of(s))
+        .unwrap_or_else(|| vec![0; 256])
+}
+
+/// GDI's system palette changed: the picture is shown in its colours, if they are its.
+pub fn system_palette_changed() {
+    let d = dd();
+    let its = d
+        .surfaces
+        .get(&d.primary)
+        .is_some_and(|s| s.bpp == 8 && !d.palettes.contains_key(&s.palette));
+    if its {
+        changed(&d);
+    }
+}
+
+impl DirectDraw {
+    /// The colours of an 8-bit surface: its DirectDraw palette, or without one the screen's
+    /// by GDI (a game that draws with DirectDraw and sets its colours with RealizePalette).
+    fn palette_of(&self, s: &Surface) -> Option<Vec<u32>> {
+        if s.bpp != 8 {
+            return None;
+        }
+        self.palettes
+            .get(&s.palette)
+            .cloned()
+            .or_else(super::gdi32::system_palette)
+    }
+}
+
+/// The display mode the game set (width, height, bits a pixel); None: the desktop's.
+pub fn display_mode() -> Option<(u32, u32, u32)> {
+    dd().mode
+}
+
 fn dd() -> MutexGuard<'static, DirectDraw> {
     DD.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -196,7 +237,7 @@ fn present(d: &DirectDraw) {
         return;
     }
     let m = mem();
-    let pal = d.palettes.get(&s.palette);
+    let pal = d.palette_of(s);
     let mut out = vec![0u32; (w * h) as usize];
     for y in 0..h {
         let sy = y + y0;
@@ -210,7 +251,7 @@ fn present(d: &DirectDraw) {
             }
             let a = s.pixels + sy as u32 * s.pitch;
             out[(y * w + x) as usize] = if s.bpp == 8 {
-                pal.map_or(0, |p| p[m.rd8(a + sx as u32) as usize])
+                pal.as_ref().map_or(0, |p| p[m.rd8(a + sx as u32) as usize])
             } else {
                 to_rgb(m.rd16(a + 2 * sx as u32))
             };
@@ -353,11 +394,7 @@ pub fn info(surface: u32) -> Option<Info> {
         caps: s.caps,
         stamp: s.stamp,
         ckey: s.ckey,
-        palette: if s.bpp == 8 {
-            d.palettes.get(&s.palette).cloned()
-        } else {
-            None
-        },
+        palette: d.palette_of(s),
     })
 }
 

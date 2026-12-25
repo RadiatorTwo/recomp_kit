@@ -158,6 +158,19 @@ The game calls Windows functions (imports). At start the program lists the ones 
   `--trace-msg` (window messages), `--watch` (where the game hangs, every
   2 s), `--trace-reg` (registry).
 
+- C++ exceptions (`RaiseException` with the code 0xe06d7363, a game built with Visual C++):
+  a `throw` goes to the game's own `catch` (`platform/cxx_eh.rs` reads the compiler's tables,
+  `recomp::rt::rt_catch` goes on in the catching function). Some games throw where nothing is
+  wrong (a scene's optional part that is not there). A throw nobody catches ends the game: the
+  log then shows the thrown object's first words, the text they point to, and the callers.
+  That is usually the game's own error message and names what it missed.
+- The game wants its files in the installer's folders, or on its CDs: `Game::mounts` shows
+  it folders and files that lie elsewhere (`platform/vfs.rs`): a guest folder that is the
+  game folder, a guest file that is a file inside the image of CD n (read in place, never
+  copied: `iso::IsoFile`). `CreateFileA`, `FindFirstFileA`, `GetFileAttributesA` and `mmioOpenA`
+  follow them. Look for a hard-disk mode in the game before answering its CD questions (a
+  switch or an .ini entry of the developers': a game on several CDs then never asks for one).
+
 **Done when** the game's window opens.
 
 ## 5. Self-modifying code
@@ -174,6 +187,13 @@ name the function).
 ## 6. Picture
 
 - 2D menus through DirectDraw (`ddraw.rs`) mostly work right away.
+- A game for a screen of 256 colours may set them with GDI and draw with DirectDraw
+  (`CreatePalette`, `SelectPalette`, `RealizePalette` on the window's DC, no DirectDraw
+  palette at all): the primary surface then shows GDI's system palette. After
+  `SetDisplayMode(.., 8)` `GetDeviceCaps` answers as such a screen (SIZEPALETTE 256,
+  RC_PALETTE). A black picture with the game running: look at the palette calls in
+  `--trace-api`. Mouse pointers the game builds itself (`CreateIconIndirect`, `SetCursor`)
+  are the window's pointer (`platform/cursor.rs`).
 - 3D: Glide (`glide.rs`, OpenGL) is done. PowerVR SGL (`sgl.rs`: the "SGL Direct" calls
   `sgl_*`/`sgltri_*`; `pvr.rs` draws them on OpenGL by the board's own rules: hidden
   surfaces per pixel, translucent passes, its shading, fog and texels) is there for games that
@@ -781,6 +801,14 @@ the game's program. `launcher::Plain` is egui's own look, for a port that has no
   its converters): a limiter after the mix (`Limiter` in dsound.rs, 2 ms lookahead) keeps it
   under full scale. Without it, loud CD tracks (Ultim@te Race Pro's reaches full scale) with
   the game's sounds on top were cut off hard and crackled.
+- An InstallShield 3 installer (`DATA.Z`, each file packed with PKWARE DCL "implode"):
+  `Identity::z_archive` names it on the CD, setup installs its files flat into the game
+  folder (`isz.rs`; `rtools isz <archive>` lists it, `rtools iso <image> --cat <path>` prints
+  one file of an image).
+- Several CDs: `Identity::discs` (their volume labels in order). Setup finds the other images
+  from the first (`setup::find_discs`: next to it and in its sibling folders, by label), the
+  launcher lists them and keeps their paths (`disc1=` ... in `launcher.cfg`,
+  `setup::saved_images`). The big data can stay in the images (`Game::mounts`, section 4).
 
 ## 10. Difference test and release
 

@@ -323,6 +323,18 @@ Found by comparing each port's `crates/` with the kit's history. Done: the four 
   showed in general (functions read at run time, a patch table, `launcher::Plain`) is in the
   template's comments. "Checked with fcop_plain" above is history.
 
+### From Granny (2026-12-25)
+
+Taken over whole (the kit stood at c426817, the commit Granny's copy was made from): see
+CLAUDE.md "From Granny". Checked in the port (logos, intro and title show) and by the tests
+that came with it. Open there and here:
+
+- a `throw` passes exception handlers that are not C++'s without running them;
+- the game's own mouse pointer was not seen yet (no screenshot holds it);
+- `Dc::clip` (SelectClipRgn) is kept, nothing drawn into a DC is clipped by it;
+- `RealizePalette` puts entry k at colour k: no mixing with the 20 static colours
+  (`SetSystemPaletteUse` is only kept).
+
 ### Other
 
 0. Move the permanent switches (window size, renderer, present thread, filter, MSAA) into the

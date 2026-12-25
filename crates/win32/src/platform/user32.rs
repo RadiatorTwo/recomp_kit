@@ -937,6 +937,43 @@ fn write_rect(p: u32, r: [i32; 4]) {
     }
 }
 
+/// GetWindowPlacement(window, WINDOWPLACEMENT*: length, flags, show command, minimized
+/// position, maximized position, normal rectangle): our windows are never minimized or
+/// maximized (`IsIconic`, `IsZoomed`): shown normally (1) at their rectangle, or hidden (0).
+fn get_window_placement(c: &mut Cpu) -> u32 {
+    let (h, p) = (arg(c, 0), arg(c, 1));
+    let Some((rect, shown)) = st().wins.get(&h).map(|w| (w.rect, w.shown)) else {
+        super::set_last_error(1400); // ERROR_INVALID_WINDOW_HANDLE
+        return 0;
+    };
+    let m = mem();
+    m.wr32(p, 44);
+    m.wr32(p + 4, 0);
+    m.wr32(p + 8, shown as u32);
+    for k in 0..4 {
+        m.wr32(p + 12 + 4 * k, u32::MAX);
+    }
+    write_rect(p + 28, rect);
+    1
+}
+
+/// SetWindowPlacement(window, WINDOWPLACEMENT*): the normal rectangle, and shown unless the
+/// show command is SW_HIDE (minimized and maximized there are not).
+fn set_window_placement(c: &mut Cpu) -> u32 {
+    let (h, p) = (arg(c, 0), arg(c, 1));
+    if !st().wins.contains_key(&h) {
+        super::set_last_error(1400);
+        return 0;
+    }
+    let m = mem();
+    let r = [0, 4, 8, 12].map(|o| m.rd32(p + 28 + o) as i32);
+    set_pos(h, r[0], r[1], r[2] - r[0], r[3] - r[1], 0);
+    if m.rd32(p + 8) != 0 {
+        show(c, h);
+    }
+    1
+}
+
 fn get_window_rect(c: &mut Cpu) -> u32 {
     if let Some(r) = dialog::rect(arg(c, 0)) {
         write_rect(arg(c, 1), r);
@@ -1833,7 +1870,7 @@ fn create_dialog_param(c: &mut Cpu) -> u32 {
 }
 
 fn load_resource_handle(_: &mut Cpu) -> u32 {
-    0x5500
+    super::cursor::ARROW
 }
 /// ShowCursor(show): Windows' display counter, the cursor shown while it is not negative. The
 /// game hides it for a mission (0x415e30) and shows it again for the menus (0x415e00); a hidden
@@ -1931,6 +1968,8 @@ pub const IMPORTS: &[Import] = &[
     ("UpdateWindow", 1, update_window),
     ("SetWindowPos", 7, set_window_pos),
     ("GetWindowRect", 2, get_window_rect),
+    ("GetWindowPlacement", 2, get_window_placement),
+    ("SetWindowPlacement", 2, set_window_placement),
     ("GetClientRect", 2, get_client_rect),
     ("GetWindowLongA", 2, get_window_long),
     ("SetWindowLongA", 3, set_window_long),
@@ -1969,7 +2008,9 @@ pub const IMPORTS: &[Import] = &[
     ("SetRect", 5, set_rect),
     ("LoadIconA", 2, load_resource_handle),
     ("LoadCursorA", 2, load_resource_handle),
-    ("SetCursor", 1, ret0),
+    ("SetCursor", 1, super::cursor::set_cursor),
+    ("CreateIconIndirect", 1, super::cursor::create_icon_indirect),
+    ("DestroyIcon", 1, super::cursor::destroy_icon),
     ("ShowCursor", 1, show_cursor),
     ("SetCursorPos", 2, ret1),
     ("GetAsyncKeyState", 1, get_async_key_state),

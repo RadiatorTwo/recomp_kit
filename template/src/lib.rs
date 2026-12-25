@@ -28,6 +28,9 @@ static ID: Identity = Identity {
     cd_folder: None,
     // the CD's volume label and serial, if the game checks for its CD (GetVolumeInformationA)
     cd: None,
+    // a game on several CDs: their volume labels in order, e.g. &["GAME1", "GAME2"] (the
+    // launcher then keeps an image of each, and `mounts` can show the game their files)
+    discs: &[],
     computer_name: "PC",
     // TODO: the key the game's installer made (look for RegOpenKeyExA in `rtools imports` and
     // the strings in the EXE)
@@ -43,6 +46,9 @@ static ID: Identity = Identity {
     // not installed from them, e.g. Some(&["Uninstal Files", "AVI Files"]); None: the files
     // lie on the CD as they are
     cab_left_out: None,
+    // the game is on its CD only inside an InstallShield 3 archive (`rtools isz` lists it):
+    // its path on the CD, e.g. Some("SETUP/DATA.Z")
+    z_archive: None,
     // network discovery (DirectPlay over UDP): 8 bytes of the game's own, question and answer
     net_magic: (b"GAMENET?", b"GAMENET!"),
     log_file: "mygame.log",

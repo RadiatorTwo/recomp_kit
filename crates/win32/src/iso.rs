@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A file or folder on the image.
 #[derive(Clone, Debug)]
@@ -20,8 +20,10 @@ pub struct Entry {
 pub struct Iso {
     /// bytes copied so far, and who hears of them after each file
     pub copied: u64,
-    pub progress: Option<Box<dyn FnMut(u64)>>,
+    pub progress: Option<Box<dyn FnMut(u64) + Send>>,
     file: File,
+    /// where the image is (each `IsoFile` opens it again: a place of its own to read at)
+    path: PathBuf,
     /// bytes a sector in the file, and where its 2048 data bytes start
     sector_size: u64,
     data_at: u64,
@@ -29,6 +31,8 @@ pub struct Iso {
     /// UDF: the sector its partition starts at
     udf: Option<u32>,
     root: Entry,
+    /// the volume's label (ISO 9660)
+    label: String,
 }
 
 /// The layouts an image can have: (sector size, data offset).
@@ -43,11 +47,13 @@ impl Iso {
                 copied: 0,
                 progress: None,
                 file: file.try_clone().ok()?,
+                path: path.to_path_buf(),
                 sector_size,
                 data_at,
                 joliet: false,
                 udf: None,
                 root: Entry::default(),
+                label: String::new(),
             };
             if iso.descriptors().is_some() || iso.udf_descriptors().is_some() {
                 return Some(iso);
@@ -67,6 +73,12 @@ impl Iso {
             }
             match d[0] {
                 1 if !found => {
+                    self.label = d[40..72]
+                        .iter()
+                        .map(|&b| b as char)
+                        .collect::<String>()
+                        .trim_end_matches([' ', '\0'])
+                        .to_string();
                     self.root = record(&d[156..], false)?;
                     found = true;
                 }
@@ -187,6 +199,11 @@ impl Iso {
         Ok(b)
     }
 
+    /// The volume's label (ISO 9660: the primary descriptor's, without the padding; UDF: "").
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
     pub fn root(&self) -> Entry {
         self.root.clone()
     }
@@ -237,6 +254,38 @@ impl Iso {
         list.iter()
             .filter(|e| e.dir)
             .find_map(|d| self.find(d, name, depth - 1))
+    }
+
+    /// A file of the image opened for reading at any place.
+    pub fn open_file(&mut self, f: &Entry) -> std::io::Result<IsoFile> {
+        let (extents, inline) = if self.udf.is_none() {
+            (vec![(f.sector, f.size)], Vec::new())
+        } else {
+            match self.udf_entry(f.sector)?.1 {
+                Ok(e) => (e, Vec::new()),
+                Err(data) => (Vec::new(), data),
+            }
+        };
+        // the extents by their place in the file, cut at the file's size
+        let mut runs = Vec::new();
+        let mut at = 0u64;
+        for (sector, len) in extents {
+            let len = (len as u64).min(f.size as u64 - at.min(f.size as u64));
+            if len != 0 {
+                runs.push((at, sector, len));
+                at += len;
+            }
+        }
+        let size = if runs.is_empty() { inline.len().min(f.size as usize) as u64 } else { at };
+        Ok(IsoFile {
+            file: File::open(&self.path)?,
+            sector_size: self.sector_size,
+            data_at: self.data_at,
+            runs,
+            inline,
+            size,
+            pos: 0,
+        })
     }
 
     /// Copy a file's contents to `out`.
@@ -308,6 +357,91 @@ impl Iso {
             }
         }
         Ok(())
+    }
+}
+
+/// A file inside an image, read where it lies (`Iso::open_file`). It has the image open on
+/// its own: two of them never move each other's place.
+pub struct IsoFile {
+    file: File,
+    sector_size: u64,
+    data_at: u64,
+    /// its data: (place in the file, first sector, bytes), in the file's order
+    runs: Vec<(u64, u32, u64)>,
+    /// UDF: a small file's data kept in its file entry (then there are no runs)
+    inline: Vec<u8>,
+    size: u64,
+    pos: u64,
+}
+
+impl IsoFile {
+    /// The file's length in bytes.
+    pub fn len(&self) -> u64 {
+        self.size
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.size == 0
+    }
+}
+
+impl Read for IsoFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.size || buf.is_empty() {
+            return Ok(0);
+        }
+        if self.runs.is_empty() {
+            let from = &self.inline[self.pos as usize..self.size as usize];
+            let n = from.len().min(buf.len());
+            buf[..n].copy_from_slice(&from[..n]);
+            self.pos += n as u64;
+            return Ok(n);
+        }
+        let Some(&(start, sector, len)) = self
+            .runs
+            .iter()
+            .find(|&&(start, _, len)| self.pos < start + len)
+        else {
+            return Ok(0);
+        };
+        let off = self.pos - start;
+        let left = (len - off).min(buf.len() as u64);
+        let n = if self.sector_size == 2048 {
+            // plain sectors: the run lies in the image in one piece
+            self.file
+                .seek(SeekFrom::Start(sector as u64 * 2048 + off))?;
+            self.file.read(&mut buf[..left as usize])?
+        } else {
+            // raw sectors: as much as the sector at this place still holds
+            let (s, o) = (sector as u64 + off / 2048, off % 2048);
+            let n = left.min(2048 - o) as usize;
+            self.file
+                .seek(SeekFrom::Start(s * self.sector_size + self.data_at + o))?;
+            self.file.read_exact(&mut buf[..n])?;
+            n
+        };
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for IsoFile {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let pos = match to {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            SeekFrom::End(d) => self.size.checked_add_signed(d),
+        };
+        match pos {
+            Some(p) => {
+                self.pos = p;
+                Ok(p)
+            }
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a place before the file's start",
+            )),
+        }
     }
 }
 
@@ -384,4 +518,107 @@ fn record(r: &[u8], joliet: bool) -> Option<Entry> {
         name.pop();
     }
     Some(entry(name))
+}
+
+/// For tests here and of the file layer: a plain image with one file, A.BIN.
+#[cfg(test)]
+pub(crate) fn test_image(data: &[u8]) -> Vec<u8> {
+    tests::image(data, (2048, 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A directory record: `name` at `sector` with `size` bytes.
+    fn rec(name: &[u8], sector: u32, size: u32, dir: bool) -> Vec<u8> {
+        let mut r = vec![0u8; 33 + name.len() + (name.len() + 1) % 2];
+        r[0] = r.len() as u8;
+        r[2..6].copy_from_slice(&sector.to_le_bytes());
+        r[10..14].copy_from_slice(&size.to_le_bytes());
+        r[25] = if dir { 2 } else { 0 };
+        r[32] = name.len() as u8;
+        r[33..33 + name.len()].copy_from_slice(name);
+        r
+    }
+
+    /// An ISO 9660 image with one file, A.BIN, holding `data`, in the layout
+    /// (bytes a sector, where the data bytes start); the file's sectors are 19 on.
+    pub(super) fn image(data: &[u8], (sector_size, data_at): (u64, u64)) -> Vec<u8> {
+        let mut sectors = vec![[0u8; 2048]; 19];
+        let pvd = &mut sectors[16];
+        pvd[0] = 1;
+        pvd[1..6].copy_from_slice(b"CD001");
+        pvd[40..44].copy_from_slice(b"TEST");
+        let root = rec(&[0], 18, 2048, true);
+        pvd[156..156 + root.len()].copy_from_slice(&root);
+        sectors[17][0] = 0xff;
+        sectors[17][1..6].copy_from_slice(b"CD001");
+        let mut dir = rec(&[0], 18, 2048, true);
+        dir.extend(rec(&[1], 18, 2048, true));
+        dir.extend(rec(b"A.BIN;1", 19, data.len() as u32, false));
+        sectors[18][..dir.len()].copy_from_slice(&dir);
+        for chunk in data.chunks(2048) {
+            let mut s = [0u8; 2048];
+            s[..chunk.len()].copy_from_slice(chunk);
+            sectors.push(s);
+        }
+        let mut out = Vec::new();
+        for s in sectors {
+            let mut raw = vec![0xeeu8; sector_size as usize];
+            raw[data_at as usize..data_at as usize + 2048].copy_from_slice(&s);
+            out.extend(raw);
+        }
+        out
+    }
+
+    #[test]
+    fn a_file_in_an_image_is_read_at_any_place() {
+        let data: Vec<u8> = (0..5000u32).map(|k| (k * 7 + k / 251) as u8).collect();
+        for (n, layout) in [(2048, 0), (2352, 16), (2352, 24), (2448, 16)].into_iter().enumerate() {
+            let path = std::env::temp_dir().join(format!("iso-test-{}-{n}.bin", std::process::id()));
+            std::fs::write(&path, image(&data, layout)).unwrap();
+            let mut iso = Iso::open(&path).expect("the image opens");
+            assert_eq!(iso.label(), "TEST");
+            let e = iso.get(&iso.root(), "a.bin").expect("the file is found");
+            let mut whole = Vec::new();
+            iso.read(&e, &mut whole).unwrap();
+            assert_eq!(whole, data, "{layout:?}");
+
+            let mut f = iso.open_file(&e).unwrap();
+            assert_eq!(f.len(), 5000);
+            let mut all = Vec::new();
+            f.read_to_end(&mut all).unwrap();
+            assert_eq!(all, data, "{layout:?}");
+            // the start, across a sector's end, the last bytes, past the end
+            for (at, len) in [(0u64, 10usize), (2040, 20), (2048, 2048), (4090, 100), (4999, 5), (5000, 3), (9000, 3)] {
+                assert_eq!(f.seek(SeekFrom::Start(at)).unwrap(), at);
+                let mut got = vec![0u8; len];
+                let mut n = 0;
+                while n < len {
+                    match f.read(&mut got[n..]).unwrap() {
+                        0 => break,
+                        k => n += k,
+                    }
+                }
+                let want = &data[(at as usize).min(5000)..(at as usize + len).min(5000).max((at as usize).min(5000))];
+                assert_eq!(&got[..n], want, "{layout:?} at {at}");
+            }
+            assert_eq!(f.seek(SeekFrom::End(-4)).unwrap(), 4996);
+            assert_eq!(f.seek(SeekFrom::Current(2)).unwrap(), 4998);
+            assert!(f.seek(SeekFrom::Current(-6000)).is_err());
+
+            // two files opened from one image keep their own places
+            let mut g = iso.open_file(&e).unwrap();
+            f.seek(SeekFrom::Start(100)).unwrap();
+            g.seek(SeekFrom::Start(3000)).unwrap();
+            let (mut a, mut b) = ([0u8; 4], [0u8; 4]);
+            f.read_exact(&mut a).unwrap();
+            g.read_exact(&mut b).unwrap();
+            f.read_exact(&mut a).unwrap();
+            assert_eq!((&a[..], &b[..]), (&data[104..108], &data[3000..3004]));
+            drop((iso, f, g));
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }

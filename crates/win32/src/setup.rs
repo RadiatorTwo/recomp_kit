@@ -151,7 +151,7 @@ pub fn install_image(image: &Path, root: &Path) -> Result<PathBuf, String> {
 
 /// The image file that holds the file system: a .cue sheet's first file (its data track),
 /// else the image itself.
-fn data_track(image: &Path) -> PathBuf {
+pub(crate) fn data_track(image: &Path) -> PathBuf {
     if !image
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
@@ -174,6 +174,145 @@ fn data_track(image: &Path) -> PathBuf {
             })
         })
         .unwrap_or_else(|| image.to_path_buf())
+}
+
+/// The label of the CD image `image` (a .cue: of its data track); an error names what is wrong.
+pub fn image_label(image: &Path) -> Result<String, String> {
+    let track = data_track(image);
+    if !track.is_file() {
+        return Err(if track == image {
+            format!("{} is missing", image.display())
+        } else {
+            format!(
+                "{}: named by {}, is missing",
+                track.display(),
+                image.display()
+            )
+        });
+    }
+    Iso::open(&track)
+        .map(|iso| iso.label().to_string())
+        .ok_or_else(|| format!("{} is not a CD image", image.display()))
+}
+
+fn has_ext(p: &Path, exts: &[&str]) -> bool {
+    p.extension()
+        .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// The CD images in the folder `dir` (not below it), in the order of their names: a .cue
+/// stands for the file it names, which is not listed again.
+fn images_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(d) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = d
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path())
+        .collect();
+    files.sort();
+    let cues: Vec<&PathBuf> = files.iter().filter(|p| has_ext(p, &["cue"])).collect();
+    let named: Vec<PathBuf> = cues.iter().map(|c| data_track(c)).collect();
+    files
+        .iter()
+        .filter(|p| {
+            has_ext(p, &["cue"])
+                || (has_ext(p, &["iso", "bin", "img", "mdf"])
+                    && !named.iter().any(|n| same(n, p)))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The .cue beside the image file `image` that names it, else `image` itself.
+fn its_cue(image: &Path) -> PathBuf {
+    if has_ext(image, &["cue"]) {
+        return image.to_path_buf();
+    }
+    image
+        .parent()
+        .map(images_in)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|c| has_ext(c, &["cue"]) && same(&data_track(c), image))
+        .unwrap_or_else(|| image.to_path_buf())
+}
+
+/// The images of `Identity::discs`, in their order, looked for by label around `first`: in its
+/// folder, in the folder above and in that one's folders. A .cue stands for its .bin. `first`
+/// keeps its place; of two images of a CD the first found is taken; what is no CD image or
+/// another CD's is passed over.
+pub fn find_discs(first: &Path) -> Vec<Option<PathBuf>> {
+    let labels = id().discs;
+    let mut found: Vec<Option<PathBuf>> = vec![None; labels.len()];
+    let mut places = vec![its_cue(first)];
+    if let Some(dir) = first.parent() {
+        places.extend(images_in(dir));
+        if let Some(up) = dir.parent() {
+            places.extend(images_in(up));
+            let mut dirs: Vec<PathBuf> = std::fs::read_dir(up)
+                .map(|d| {
+                    d.flatten()
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                        .map(|e| e.path())
+                        .collect()
+                })
+                .unwrap_or_default();
+            dirs.sort();
+            for d in dirs.iter().filter(|d| !same(d, dir)) {
+                places.extend(images_in(d));
+            }
+        }
+    }
+    for image in places {
+        let Ok(label) = image_label(&image) else {
+            continue;
+        };
+        let slot = labels.iter().position(|l| l.eq_ignore_ascii_case(&label));
+        if let Some(k) = slot
+            && found[k].is_none()
+        {
+            found[k] = Some(image);
+        }
+    }
+    found
+}
+
+/// `image` is there and the CD with the label `label` (a .cue: with the file it names).
+pub fn is_disc(image: &Path, label: &str) -> bool {
+    image_label(image).is_ok_and(|l| l.eq_ignore_ascii_case(label))
+}
+
+/// The file the launcher keeps the images in, next to the program.
+pub const DISCS_FILE: &str = "launcher.cfg";
+
+/// The images the launcher saved in `dir` (its lines `disc1=`...), in `Identity::discs`'
+/// order; None for a CD without a line and for an image that is no longer there or not that
+/// CD's.
+pub fn saved_discs(dir: &Path) -> Vec<Option<PathBuf>> {
+    let labels = id().discs;
+    let mut out = vec![None; labels.len()];
+    let text = std::fs::read_to_string(dir.join(DISCS_FILE)).unwrap_or_default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let n = key.strip_prefix("disc").and_then(|n| n.parse::<usize>().ok());
+        let path = Path::new(value.trim_end_matches('\r'));
+        let k = n.map_or(usize::MAX, |n| n.wrapping_sub(1));
+        if let Some(slot) = out.get_mut(k)
+            && is_disc(path, labels[k])
+        {
+            *slot = Some(path.to_path_buf());
+        }
+    }
+    out
+}
+
+/// The images the launcher saved next to our program (`saved_discs`).
+pub fn saved_images() -> Vec<Option<PathBuf>> {
+    home().map(|h| saved_discs(&h)).unwrap_or_default()
 }
 
 /// The CD's music into `root`'s Music folder once (`crate::music`): from the image the player
@@ -274,7 +413,11 @@ fn from_folder(src: &Path, root: &Path) -> Result<(), String> {
         (None, Some(_)) => find(src, "data1.cab", 6),
         _ => None,
     };
-    if exe.is_none() && cab.is_none() {
+    let z = match (exe, id().z_archive) {
+        (None, Some(p)) => in_folder(src, p).and_then(|f| std::fs::read(f).ok()),
+        _ => None,
+    };
+    if exe.is_none() && cab.is_none() && z.is_none() {
         if let Some(other) = found.first() {
             check(other)?;
         }
@@ -301,6 +444,9 @@ fn from_folder(src: &Path, root: &Path) -> Result<(), String> {
     let game = root.join(folder());
     std::fs::create_dir_all(&game).map_err(|e| format!("{}: {e}", game.display()))?;
     let Some(exe) = exe else {
+        if let Some(z) = z {
+            return from_z(&z, &src.display().to_string(), &game);
+        }
         let dir = cab.as_deref().and_then(Path::parent).unwrap();
         let mut read = |name: &str| std::fs::read(in_folder(dir, name)?).ok();
         return from_cab(&mut read, &dir.display().to_string(), &game, "the CD");
@@ -412,14 +558,31 @@ fn install(root: &Path) -> Result<bool, String> {
         from_image(&image, root)?;
         return Ok(true);
     }
+    // a game with several CDs: the first one's image, as the launcher keeps it
+    let saved = home().and_then(|h| saved_discs(&h).into_iter().next().flatten());
+    if let Some(image) = saved {
+        from_image(&data_track(&image), root)?;
+        return Ok(true);
+    }
     if let Some(drive) = found_disc() {
         from_folder(&drive, root)?;
+        return Ok(true);
+    }
+    let game = root.join(folder());
+    // a copied CD in `root`: its InstallShield 3 archive
+    let archive = id()
+        .z_archive
+        .and_then(|p| p.rsplit(['\\', '/']).next())
+        .and_then(|name| find(root, name, 6));
+    if let Some(file) = archive {
+        eprintln!("setup: installing the game from {}", file.display());
+        let z = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        from_z(&z, &file.display().to_string(), &game)?;
         return Ok(true);
     }
     if id().cab_left_out.is_none() {
         return Ok(false);
     }
-    let game = root.join(folder());
     let cab = find(root, "data1.cab", 6);
     match cab.as_deref().and_then(Path::parent) {
         Some(dir) if !same(dir, &game) => {
@@ -493,7 +656,11 @@ fn from_image(path: &Path, root: &Path) -> Result<(), String> {
         (None, Some(_)) => iso.find(&top, "data1.cab", 6).map(|(dir, _)| dir),
         _ => None,
     };
-    if on_image.is_none() && cab.is_none() {
+    let z = match (&on_image, id().z_archive) {
+        (None, Some(p)) => iso_file(&mut iso, &top, p),
+        _ => None,
+    };
+    if on_image.is_none() && cab.is_none() && z.is_none() {
         if let Some(hash) = unknown_exe {
             return Err(unknown(&format!("{exe_name} on {}", path.display()), &hash));
         }
@@ -529,6 +696,9 @@ fn from_image(path: &Path, root: &Path) -> Result<(), String> {
         }
     }
     let game = root.join(folder());
+    if let (None, Some(z)) = (&on_image, &z) {
+        return from_z(z, &path.display().to_string(), &game);
+    }
     match (on_image, cab) {
         (Some((dir, exe)), _) => files_from_image(&mut iso, path, &dir, &exe, &game),
         (None, Some(dir)) => {
@@ -550,6 +720,71 @@ fn from_image(path: &Path, root: &Path) -> Result<(), String> {
         }
         (None, None) => unreachable!(),
     }
+}
+
+/// The image's file at `rel` ("GERMAN/DATA.Z", each part in any case) below `dir`.
+fn iso_file(iso: &mut Iso, dir: &crate::iso::Entry, rel: &str) -> Option<Vec<u8>> {
+    let mut at = dir.clone();
+    for part in rel.split(['\\', '/']).filter(|s| !s.is_empty()) {
+        at = iso.get(&at, part)?;
+    }
+    let mut bytes = Vec::with_capacity(at.size as usize);
+    iso.read(&at, &mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Install the game into `game` from the InstallShield 3 archive `z` (`Identity::z_archive`):
+/// every file of it, flat (the archive's folders, "program" and "data", are the installer's
+/// groups). `source` names the archive in messages. Files already in `game` are kept (each is
+/// written under another name until it is whole), the EXE comes last and only when it is a
+/// version we know: an interrupted start goes on.
+fn from_z(z: &[u8], source: &str, game: &Path) -> Result<(), String> {
+    let archive = crate::isz::Archive::parse(z).map_err(|e| format!("{source}: {e}"))?;
+    let (title, exe_name) = (id().title, id().exe);
+    for (k, f) in archive.files.iter().enumerate() {
+        if archive.files[..k]
+            .iter()
+            .any(|g| g.name.eq_ignore_ascii_case(&f.name))
+        {
+            return Err(format!("{source} holds two files called {}", f.name));
+        }
+    }
+    let exe = archive
+        .files
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case(exe_name))
+        .ok_or_else(|| format!("{source} holds no {exe_name}: is it the {title} CD?"))?;
+    crate::splash::status("Reading the installer on the CD...");
+    let unpack = |f: &crate::isz::File| {
+        archive
+            .unpack(z, f)
+            .map_err(|e| format!("{source}: {e}"))
+    };
+    let exe_bytes = unpack(exe)?;
+    let hash = hex(&Sha256::digest(&exe_bytes));
+    if recomp::ver::known(id().versions, &hash).is_none() {
+        return Err(unknown(&format!("{exe_name} in {source}"), &hash));
+    }
+    std::fs::create_dir_all(game).map_err(|e| format!("{}: {e}", game.display()))?;
+    let write = |name: &str, bytes: &[u8]| {
+        let to = game.join(name);
+        if to.exists() {
+            return Ok(());
+        }
+        let part = game.join(format!("{name}.part"));
+        std::fs::write(&part, bytes)
+            .and_then(|_| std::fs::rename(&part, &to))
+            .map_err(|e| format!("{}: {e}", to.display()))
+    };
+    let total = archive.files.len() as f32;
+    for (k, f) in archive.files.iter().enumerate() {
+        if std::ptr::eq(f, exe) || game.join(&f.name).exists() {
+            continue;
+        }
+        crate::splash::progress("Installing the game...", k as f32 / total);
+        write(&f.name, &unpack(f)?)?;
+    }
+    write(exe_name, &exe_bytes)
 }
 
 /// The game folder's files as they lie on the image beside the EXE (`Identity::required`).
@@ -866,5 +1101,21 @@ fn writable(dir: &Path) {
                 writable(&p);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_z_leaves_nothing_of_a_bad_archive() {
+        let dir = std::env::temp_dir().join(format!("setup-test-{}-z", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let e = from_z(b"not an archive", "data.z", &dir).unwrap_err();
+        assert!(e.contains("data.z"), "{e}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

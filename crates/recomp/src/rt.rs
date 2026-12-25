@@ -42,7 +42,20 @@ pub struct Cpu {
     /// test whether they can toggle them (ID: whether CPUID exists)
     pub ac: u8,
     pub id: u8,
+    /// A guest exception was caught (`stop` is `STOP_CATCH`, set by the host's exception
+    /// dispatch): an address on the guest stack inside the catching function's frame (its
+    /// exception registration), the address its code goes on at, and esp and ebp there. See
+    /// `rt_catch`.
+    pub catch_frame: u32,
+    pub catch_to: u32,
+    pub catch_esp: u32,
+    pub catch_ebp: u32,
 }
+
+/// `Cpu::stop`: return all the way out of guest code.
+pub const STOP_OUT: u32 = 1;
+/// `Cpu::stop`: return to the frame that catches an exception (`Cpu::catch_frame`).
+pub const STOP_CATCH: u32 = 2;
 
 pub const EAX: usize = 0;
 pub const ECX: usize = 1;
@@ -75,6 +88,10 @@ impl Cpu {
             fcw: 0x37f,
             mm: [0; 8],
             stop: 0,
+            catch_frame: 0,
+            catch_to: 0,
+            catch_esp: 0,
+            catch_ebp: 0,
             ac: 0,
             id: 0,
         }
@@ -390,7 +407,7 @@ pub extern "C" fn rt_hook(cpu: *mut Cpu, index: u32) {
 pub fn call_original(cpu: &mut Cpu, addr: u32) {
     let d = DISPATCH.get().expect("dispatch table not set");
     let k = d.hooks.binary_search_by_key(&addr, |e| e.0).expect("hook");
-    (d.enter)(cpu, d.hooks[k].2 as *const u8);
+    enter(d.enter, cpu, d.hooks[k].2 as *const u8);
 }
 
 /// Run the guest code at `addr` (recompiled or not) until it returns; its return address
@@ -398,7 +415,43 @@ pub fn call_original(cpu: &mut Cpu, addr: u32) {
 pub fn run(cpu: &mut Cpu, addr: u32) {
     let d = DISPATCH.get().expect("dispatch table not set");
     let f = rt_lookup(cpu, addr);
-    (d.enter)(cpu, f);
+    enter(d.enter, cpu, f);
+}
+
+/// Enter the recompiled code `f`, whose return address is on top of the guest stack, and go
+/// on in it when it comes back with an exception caught in the function called here (see
+/// `rt_catch`: the host is this function's caller).
+pub fn enter(enter: extern "C" fn(*mut Cpu, *const u8), cpu: &mut Cpu, mut f: *const u8) {
+    let top = cpu.r[ESP];
+    loop {
+        enter(cpu, f);
+        f = rt_catch(cpu, top);
+        if f.is_null() {
+            return;
+        }
+    }
+}
+
+/// A call came back with `Cpu::stop` set; `esp` is the caller's stack pointer before the
+/// call. Null: the caller returns too. Else an exception was caught in the function that was
+/// called (its frame, below `esp`, holds `catch_frame`): the CPU is set up as its handler
+/// left it and the code to go on with is returned. The caller calls it in place of the
+/// function it had called and then goes on as after that call (the code's `ret` pops the
+/// function's return address). So a guest `throw` needs no unwinding of the host's stack:
+/// every recompiled frame between the throw and the catching function returns, and the
+/// catching function's caller runs the rest of it.
+///
+/// A function whose frame can catch is never lifted into its caller (`Lifter::inlinable`):
+/// the caller's frame would stand for both.
+pub extern "C" fn rt_catch(cpu: *mut Cpu, esp: u32) -> *const u8 {
+    let c = unsafe { &mut *cpu };
+    if c.stop != STOP_CATCH || c.catch_frame >= esp {
+        return std::ptr::null();
+    }
+    c.stop = 0;
+    c.r[ESP] = c.catch_esp;
+    c.r[EBP] = c.catch_ebp;
+    rt_lookup(c, c.catch_to)
 }
 
 /// Something guest code cannot go on with by itself.

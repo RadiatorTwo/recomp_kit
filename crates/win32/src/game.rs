@@ -29,6 +29,9 @@ pub struct Identity {
     pub cd_folder: Option<&'static str>,
     /// the CD's volume label and serial number (games check them), if the game has a CD
     pub cd: Option<(&'static str, u32)>,
+    /// the volume labels of the game's CDs in order, when it has more than one ("GRANNY1", ...);
+    /// empty: one CD
+    pub discs: &'static [&'static str],
     /// GetComputerNameA
     pub computer_name: &'static str,
     /// the game's registry key: "HKEY_LOCAL_MACHINE\\Software\\Electronic Arts\\Future Cop"
@@ -49,6 +52,10 @@ pub struct Identity {
     /// (the uninstaller, drivers, the videos the CD also has loose). None: the game's files lie
     /// on the CD as they are
     pub cab_left_out: Option<&'static [&'static str]>,
+    /// the game is on its CD only inside an InstallShield 3 archive: its path on the CD
+    /// ("GERMAN/DATA.Z"). `setup` installs every file of it into the game folder, without the
+    /// archive's folders. None: no such archive
+    pub z_archive: Option<&'static str>,
     /// 8 bytes each: the network discovery question and answer (UDP)
     pub net_magic: (&'static [u8; 8], &'static [u8; 8]),
     /// the log file next to the program in release builds: "fcop.log"
@@ -178,6 +185,12 @@ pub trait Game: Sync {
     /// An import of the game's own (checked before ours): e.g. a DLL only it uses.
     fn import(&self, _dll: &str, _name: &str) -> Option<&'static Import> {
         None
+    }
+
+    /// Paths of the game that are not plain files of the game folder (`platform::vfs`): other
+    /// folders of the installed game, and files read straight from the CD images.
+    fn mounts(&self) -> Vec<crate::platform::vfs::Mount> {
+        Vec::new()
     }
 
     /// Once guest memory holds the EXE, before its first instruction (patch tables, defaults).

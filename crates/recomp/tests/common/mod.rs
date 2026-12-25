@@ -85,7 +85,13 @@ impl Guest {
 
     /// cdecl call of snippet `k` with dword arguments; returns the CPU afterwards.
     pub fn call(&self, k: usize, args: &[u32]) -> Cpu {
+        self.call_with(k, args, |_| {})
+    }
+
+    /// The same with the CPU changed by `setup` before the call (its fs base, say).
+    pub fn call_with(&self, k: usize, args: &[u32], setup: impl FnOnce(&mut Cpu)) -> Cpu {
         let mut cpu = Cpu::new(&self.mem);
+        setup(&mut cpu);
         let mut top = STACK_HI - 0x100;
         for &a in args.iter().rev() {
             top -= 4;

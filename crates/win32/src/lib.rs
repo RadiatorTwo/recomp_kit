@@ -8,6 +8,7 @@
 pub mod cdrom;
 pub mod game;
 pub mod iscab;
+pub mod isz;
 pub mod iso;
 pub mod mpeg;
 pub mod music;

@@ -4,6 +4,7 @@ use super::{
     Import, alloc, alloc_aligned, arg, block_size, cstr, free, guest_call, host_path, log, mem,
     module, new_cstr, put_cstr, realloc, set_last_error,
 };
+use super::vfs::{self, GuestFile, Place};
 use recomp::rt::Cpu;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -21,7 +22,7 @@ const ERROR_INVALID_HANDLE: u32 = 6;
 // ---- kernel objects -----------------------------------------------------------------------------
 
 pub enum Obj {
-    File(Arc<Mutex<std::fs::File>>),
+    File(Arc<Mutex<GuestFile>>),
     /// standard input/output/error (-10, -11, -12)
     Std(u32),
     Event {
@@ -52,7 +53,7 @@ pub enum Obj {
         next: usize,
     },
     /// CreateFileMappingA of a file
-    Mapping(Arc<Mutex<std::fs::File>>),
+    Mapping(Arc<Mutex<GuestFile>>),
 }
 
 pub struct Objects {
@@ -821,8 +822,23 @@ fn output_debug_string(c: &mut Cpu) -> u32 {
     0
 }
 
+/// RaiseException(code, flags, count, arguments). A C++ `throw` (Visual C++: arguments magic,
+/// object, type information) goes to the game's catch block (`cxx_eh`); the import then
+/// returns with `Cpu::stop` set, and the recompiled code leaves the frames up to the catching
+/// one. Any other exception, and a throw nobody catches, ends the game as Windows would.
 fn raise_exception(c: &mut Cpu) -> u32 {
-    log!("RaiseException {:#x}", arg(c, 0));
+    let (code, n, args) = (arg(c, 0), arg(c, 2), arg(c, 3));
+    let cxx = code == super::cxx_eh::CODE && n >= 3 && args != 0;
+    let (object, info) = if cxx {
+        (mem().rd32(args + 4), mem().rd32(args + 8))
+    } else {
+        (0, 0)
+    };
+    if cxx && super::cxx_eh::throw(c, object, info) {
+        return 0;
+    }
+    log!("RaiseException {code:#x}: not caught, the game ends");
+    super::cxx_eh::describe(c, object);
     std::process::exit(102)
 }
 
@@ -1301,6 +1317,9 @@ fn pulse_event(c: &mut Cpu) -> u32 {
 }
 
 fn create_mutex(c: &mut Cpu) -> u32 {
+    // a new mutex: Windows clears the last error (ERROR_ALREADY_EXISTS says "a second copy
+    // of me runs"; a game that asks must not find an older call's error here)
+    super::set_last_error(0);
     let owner = if arg(c, 1) != 0 { thread_id() } else { 0 };
     objects().add(Obj::Mutex {
         owner,
@@ -1818,8 +1837,31 @@ fn inside(root: &std::path::Path, p: &std::path::Path) -> bool {
 
 fn create_file(c: &mut Cpu) -> u32 {
     let (name, access, disp) = (cstr(arg(c, 0)), arg(c, 1), arg(c, 4));
-    let path = host_path(&name);
     let write = access & 0x4000_0000 != 0;
+    let path = match vfs::resolve(&name) {
+        Place::Host(p) => p,
+        // a file in a CD image: read where it lies, never written or made
+        Place::Image { disc, path } => {
+            let found = if write || matches!(disp, 1 | 2 | 5) {
+                Err(5) // ERROR_ACCESS_DENIED
+            } else {
+                vfs::open(disc, &path).ok_or(ERROR_FILE_NOT_FOUND)
+            };
+            return match found {
+                Ok(f) => {
+                    if super::trace_api() {
+                        log!("CreateFileA {name}: CD {} {path}", disc + 1);
+                    }
+                    objects().add(Obj::File(Arc::new(Mutex::new(GuestFile::Image(f)))))
+                }
+                Err(e) => {
+                    log!("CreateFileA {name}: CD {} {path}: error {e}", disc + 1);
+                    set_last_error(e);
+                    INVALID_HANDLE
+                }
+            };
+        }
+    };
     if (write || matches!(disp, 2 | 5)) && !inside_game(&path) {
         log!(
             "CreateFileA {name}: writing outside the game folder refused ({})",
@@ -1854,7 +1896,7 @@ fn create_file(c: &mut Cpu) -> u32 {
             if name.to_ascii_lowercase().contains("missions\\") {
                 *LAST_MISSION.lock().unwrap() = name.to_ascii_lowercase();
             }
-            objects().add(Obj::File(Arc::new(Mutex::new(f))))
+            objects().add(Obj::File(Arc::new(Mutex::new(GuestFile::Host(f)))))
         }
         Err(e) => {
             if super::trace_api() {
@@ -1889,6 +1931,11 @@ fn attributes(md: &std::fs::Metadata) -> u32 {
     } else {
         0x80
     }
+}
+
+/// The same for a file or folder in a CD image: a folder, or a file that cannot be written.
+fn image_attributes(e: &crate::iso::Entry) -> u32 {
+    if e.dir { 0x10 } else { 1 }
 }
 
 /// A host file time as a FILETIME.
@@ -1937,10 +1984,26 @@ fn find_first_file(c: &mut Cpu) -> u32 {
         size: md.len(),
         time: md.modified().map_or(0, file_time),
     };
+    let in_image = |name: String, e: &crate::iso::Entry| FindEntry {
+        name,
+        attributes: image_attributes(e),
+        size: if e.dir { 0 } else { e.size as u64 },
+        time: 0,
+    };
     let mut entries = Vec::new();
     if !mask.contains(['*', '?']) {
         // a path without wildcards: that file or folder itself
-        if let Ok(md) = std::fs::metadata(host_path(&pattern)) {
+        let host = match vfs::resolve(&pattern) {
+            Place::Host(p) => Some(p),
+            Place::Image { disc, path } => {
+                if let Some(e) = vfs::entry(disc, &path) {
+                    entries.push(in_image(mask.to_string(), &e));
+                }
+                None
+            }
+        };
+        if host.is_none() {
+        } else if let Some(md) = host.and_then(|p| std::fs::metadata(p).ok()) {
             entries.push(entry(mask.to_string(), &md));
         } else if super::avi::is_codec_dll(&pattern) {
             entries.push(FindEntry {
@@ -1950,13 +2013,37 @@ fn find_first_file(c: &mut Cpu) -> u32 {
                 time: 0,
             });
         }
-    } else if let Ok(list) = std::fs::read_dir(host_path(if dir.is_empty() { "." } else { dir })) {
-        for e in list.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if wildcard(mask, &name) {
-                if let Ok(md) = e.metadata() {
-                    entries.push(entry(name, &md));
+    } else {
+        let dir = if dir.is_empty() { "." } else { dir };
+        match vfs::resolve(dir) {
+            Place::Host(p) => {
+                for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if wildcard(mask, &name) {
+                        if let Ok(md) = e.metadata() {
+                            entries.push(entry(name, &md));
+                        }
+                    }
                 }
+            }
+            Place::Image { disc, path } => {
+                for e in vfs::list(disc, &path) {
+                    if wildcard(mask, &e.name) {
+                        entries.push(in_image(e.name.clone(), &e));
+                    }
+                }
+            }
+        }
+        // what the mount points put into this folder
+        for (name, size) in vfs::mounted_in(dir) {
+            let known = entries.iter().any(|e| e.name.eq_ignore_ascii_case(&name));
+            if !known && wildcard(mask, &name) {
+                entries.push(FindEntry {
+                    name,
+                    attributes: if size.is_some() { 1 } else { 0x10 },
+                    size: size.unwrap_or(0),
+                    time: 0,
+                });
             }
         }
     }
@@ -2000,7 +2087,19 @@ fn find_close(c: &mut Cpu) -> u32 {
 
 fn get_file_attributes(c: &mut Cpu) -> u32 {
     let path = cstr(arg(c, 0));
-    match std::fs::metadata(host_path(&path)) {
+    let host = match vfs::resolve(&path) {
+        Place::Host(p) => p,
+        Place::Image { disc, path } => {
+            return match vfs::entry(disc, &path) {
+                Some(e) => image_attributes(&e),
+                None => {
+                    set_last_error(ERROR_FILE_NOT_FOUND);
+                    INVALID_HANDLE
+                }
+            };
+        }
+    };
+    match std::fs::metadata(host) {
         Ok(md) => attributes(&md),
         Err(_) if super::avi::is_codec_dll(&path) => FILE_ATTRIBUTE_NORMAL,
         Err(_) => {
@@ -2016,7 +2115,7 @@ fn get_file_size(c: &mut Cpu) -> u32 {
         set_last_error(ERROR_INVALID_HANDLE);
         return INVALID_HANDLE;
     };
-    let n = f.lock().unwrap().metadata().map_or(0, |m| m.len());
+    let n = f.lock().unwrap().len();
     if hi != 0 {
         mem().wr32(hi, (n >> 32) as u32);
     }
@@ -2472,7 +2571,7 @@ fn search_path(c: &mut Cpu) -> u32 {
 }
 
 /// The views MapViewOfFile gave: address -> (file, offset, length, written back).
-static VIEWS: Mutex<BTreeMap<u32, (Arc<Mutex<std::fs::File>>, u64, u32, bool)>> =
+static VIEWS: Mutex<BTreeMap<u32, (Arc<Mutex<GuestFile>>, u64, u32, bool)>> =
     Mutex::new(BTreeMap::new());
 
 /// CreateFileMappingA(file, security, protect, size high, size low, name): a mapping of a
@@ -2487,7 +2586,7 @@ fn create_file_mapping(c: &mut Cpu) -> u32 {
     let size = (hi as u64) << 32 | lo as u64;
     {
         let g = f.lock().unwrap();
-        if size > g.metadata().map_or(0, |m| m.len()) && g.set_len(size).is_err() {
+        if size > g.len() && g.set_len(size).is_err() {
             set_last_error(5); // ERROR_ACCESS_DENIED
             return 0;
         }
@@ -2508,7 +2607,7 @@ fn map_view_of_file(c: &mut Cpu) -> u32 {
     };
     let at = (hi as u64) << 32 | lo as u64;
     let mut g = f.lock().unwrap();
-    let len = g.metadata().map_or(0, |m| m.len()).saturating_sub(at);
+    let len = g.len().saturating_sub(at);
     let n = if n == 0 { len } else { (n as u64).min(len) } as u32;
     let p = alloc(n.max(1));
     let pos = g.stream_position().unwrap_or(0);
@@ -2605,7 +2704,7 @@ fn get_disk_free_space(c: &mut Cpu) -> u32 {
     1
 }
 
-fn file_of(h: u32) -> Option<Arc<Mutex<std::fs::File>>> {
+fn file_of(h: u32) -> Option<Arc<Mutex<GuestFile>>> {
     match objects().map.get(&h) {
         Some(Obj::File(f)) => Some(f.clone()),
         _ => None,
@@ -3019,6 +3118,23 @@ fn exit_process_from_terminate(c: &mut Cpu) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{disk_space, inside};
+
+    /// Granny (0x484093) takes itself for running already unless GetLastError is 0 after
+    /// CreateMutexA("CRUX_MUTEX"); an earlier call's error was still there.
+    #[test]
+    fn a_new_mutex_clears_the_last_error() {
+        use recomp::rt::{Cpu, ESP};
+        crate::platform::reserve_memory();
+        let m = crate::platform::mem();
+        let mut c = Cpu::new(m);
+        c.r[ESP] = crate::platform::alloc(0x20);
+        for k in 0..4 {
+            m.wr32(c.r[ESP] + 4 + 4 * k, 0);
+        }
+        crate::platform::set_last_error(2);
+        assert_ne!(super::create_mutex(&mut c), 0);
+        assert_eq!(super::get_last_error(&mut c), 0);
+    }
 
     #[test]
     fn a_cd_has_no_free_space() {

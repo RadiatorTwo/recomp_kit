@@ -11,8 +11,9 @@
 //! }
 //! ```
 //!
-//! Its files: `launcher.cfg` (the CD image chosen) and `backups/` next to it; the game files are
-//! where the game looks for them (`win32::setup::root`).
+//! Its files: `launcher.cfg` (the CD image chosen; every image of a game with several CDs) and
+//! `backups/` next to it; the game files are where the game looks for them
+//! (`win32::setup::root`).
 
 pub mod look;
 mod saves;
@@ -119,6 +120,8 @@ enum Msg {
     Found(PathBuf),
     /// the CD drives with a disc in them
     Drives(Vec<PathBuf>),
+    /// the images of a game with several CDs, as `setup::find_discs` found them
+    Discs(Vec<Option<PathBuf>>),
 }
 
 struct Status {
@@ -193,6 +196,24 @@ impl App {
             .filter(|p| !p.rows.is_empty())
             .collect();
         app.refresh_backups();
+        let discs = win32::game::id().discs.len();
+        if discs > 0 {
+            // a CD's place for each; an image that is no longer there (a .cue: with the file it
+            // names) or not that CD's is forgotten
+            app.settings.discs.resize(discs, String::new());
+            let labels = win32::game::id().discs;
+            for (d, label) in app.settings.discs.iter_mut().zip(labels) {
+                if !win32::setup::is_disc(Path::new(d.trim()), label) {
+                    d.clear();
+                }
+            }
+            app.settings.image = app.settings.discs[0].clone();
+            // the others around one that is known
+            let known = app.settings.discs.iter().find(|d| !d.is_empty()).cloned();
+            if let Some(d) = known.filter(|_| app.missing_disc().is_some()) {
+                app.look_for_discs(PathBuf::from(d));
+            }
+        }
         if app.exe.is_none() {
             // a drive with no disc can take seconds to answer
             let (tx, ctx) = (app.tx.clone(), ctx.clone());
@@ -239,6 +260,55 @@ impl App {
         self.backup = self.backup.min(self.backups.len().saturating_sub(1));
     }
 
+    /// A game with several CDs: the first of them without an image.
+    fn missing_disc(&self) -> Option<usize> {
+        saves::missing_disc(win32::game::id().discs, &self.settings.discs)
+    }
+
+    /// Look for the game's CD images around `image` on a thread of its own (`Msg::Discs`).
+    fn look_for_discs(&self, image: PathBuf) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Discs(win32::setup::find_discs(&image)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// The player chose `image` for CD `k` (from 0): taken when it is that CD, and the CDs
+    /// still without an image are looked for around it.
+    fn choose_disc(&mut self, k: usize, image: PathBuf) {
+        let labels = win32::game::id().discs;
+        match win32::setup::image_label(&image) {
+            Ok(label) if label.eq_ignore_ascii_case(labels[k]) => {
+                self.settings.discs[k] = image.display().to_string();
+                self.settings.image = self.settings.discs[0].clone();
+                self.save_settings();
+                self.say(format!("CD {}: {}", k + 1, image.display()), false);
+                self.look_for_discs(image);
+            }
+            Ok(label) => self.say(
+                format!("That is {label}, not CD {} ({}).", k + 1, labels[k]),
+                true,
+            ),
+            Err(e) => self.say(e, true),
+        }
+    }
+
+    /// What `setup::find_discs` found goes into the places still empty.
+    fn found_discs(&mut self, found: Vec<Option<PathBuf>>) {
+        let mut new = false;
+        for (d, f) in self.settings.discs.iter_mut().zip(found) {
+            if let (true, Some(f)) = (d.is_empty(), f) {
+                *d = f.display().to_string();
+                new = true;
+            }
+        }
+        if new {
+            self.settings.image = self.settings.discs[0].clone();
+            self.save_settings();
+        }
+    }
+
     fn save_settings(&mut self) {
         if let Err(e) = self.settings.save(&home()) {
             self.say(format!("Cannot save the launcher's settings: {e}"), true);
@@ -247,6 +317,13 @@ impl App {
 
     /// Set the game up from the chosen image on a thread of its own; then start it with `play`.
     fn install(&mut self, play: bool) {
+        if let Some(k) = self.missing_disc() {
+            self.say(
+                format!("The image of CD {} is missing. Choose it on the Game page.", k + 1),
+                true,
+            );
+            return;
+        }
         self.save_settings();
         self.busy = true;
         self.say("Installing the game...", false);
@@ -354,6 +431,9 @@ impl App {
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 Msg::Drives(d) => self.drives = d,
+                Msg::Discs(found) => self.found_discs(found),
+                // one of the game's several CDs: its place by its label, the others around it
+                Msg::Found(p) if !win32::game::id().discs.is_empty() => self.look_for_discs(p),
                 Msg::Found(p) => {
                     if self.settings.image.is_empty() {
                         self.settings.image = p.display().to_string();
@@ -376,7 +456,43 @@ impl App {
         let mut install = false;
         let look = &*self.l.look;
         look.section(ui, "Installation");
+        let discs = win32::game::id().discs;
+        // (CD, image) the player chose
+        let mut chosen = None;
+        if !discs.is_empty() {
+            if let Some(dir) = self.game_dir() {
+                look.note(ui, &format!("Installed in {}", dir.display()));
+            }
+            look.note(ui, "Choose the image of CD 1 (.cue with its .bin file, .iso, .bin, .img, .mdf); the launcher looks for the others next to it. The images are read while you play and never changed.");
+            egui::Grid::new("discs").num_columns(3).show(ui, |ui| {
+                for k in 0..discs.len() {
+                    let image = self.settings.discs.get(k).map_or("", |d| d.as_str());
+                    ui.label(format!("CD {}", k + 1));
+                    if look
+                        .button(ui, "Image")
+                        .on_hover_text(format!("Choose the image of CD {}", k + 1))
+                        .clicked()
+                        && let Some(p) = rfd::FileDialog::new()
+                            .add_filter("CD image", &["cue", "iso", "bin", "img", "mdf"])
+                            .pick_file()
+                    {
+                        chosen = Some((k, p));
+                    }
+                    // (no tick: a look's font need not have one)
+                    if image.is_empty() {
+                        ui.weak("not found");
+                    } else {
+                        ui.label(image);
+                    }
+                    ui.end_row();
+                }
+            });
+            if self.exe.is_none() && look.button(ui, "Install").clicked() {
+                install = true;
+            }
+        }
         match self.game_dir() {
+            _ if !discs.is_empty() => {}
             Some(dir) => look.note(ui, &format!("Installed in {}", dir.display())),
             None => {
                 look.note(ui, "The game's CD in a drive, or an image of it (.cue with its .bin files, .iso, .bin, .img, .mdf): the game and its music installed at the first Play, the CD or image never changed.");
@@ -444,6 +560,9 @@ impl App {
         }
         if open_log && let Err(e) = open_folder(&home()) {
             self.say(format!("Cannot open {}: {e}", home().display()), true);
+        }
+        if let Some((k, image)) = chosen {
+            self.choose_disc(k, image);
         }
         if install {
             self.install(false);

@@ -394,6 +394,23 @@ White. Most apply to any game of that time. Add new ones here.
   (GetWindowsDirectoryA, below the game folder); writing only inside the game folder. A path
   in the installed game's folder (an .ini's "Directory=") is the game folder (`host_path`).
 
+- C++ exceptions are part of a game's normal flow, not only its end: Granny throws its error
+  class when a scene has no animation part, a `catch (...)` logs and throws again, the caller
+  catches and goes on. Ending the run at RaiseException never reached a picture. How a catch
+  gets back into recompiled code without unwinding the host's stack: the catch block is run
+  from the import (below everything on the guest stack, as Windows does), then `Cpu::stop =
+  STOP_CATCH` makes each recompiled frame return, and the first caller above the catching
+  frame calls the address the catch block returned and goes on as after its call
+  (`rt::rt_catch`, `tests/catch.rs`). A function with an exception registration (any `fs:`
+  access) is never inlined: its frame must be its own. Handlers that are not C++'s
+  (`__try`/`__except`) are passed over, not run.
+- `CreateMutexA` clears the last error: a game that asks "do I run already" reads
+  GetLastError after it (ERROR_ALREADY_EXISTS) and found an earlier call's error.
+- A screen of 256 colours is asked for by `GetDeviceCaps(SIZEPALETTE)`; a game made for one
+  ends when the answer is the desktop's 0.
+- `GetWindowPlacement` before each wait for the vertical blank (a game that does not draw
+  while minimized): it must be there, a stub's zeros read as "hidden".
+
 - Registry value names may end in a space: Pandemonium 2 saves its games as "Game1 ".
   `registry.txt` cut it off when loading, so the saved games were gone after a restart (not
   within the run: test saving across a restart). It is written when the game closes a key it

@@ -144,6 +144,14 @@ game can use. A game is checked in its own port; the kit by its own tests and th
 - `crates/tools`: `rtools` (imports, missing, simd (MMX/SSE/3DNow! instructions by feature, and
   the CPUID calls: which faster paths a game or DLL has), dis, at, smc, dialogs, iso, movie, vermap,
   vermatch).
+- From Granny (2026-12-25): `isz.rs` (InstallShield 3 archives, `Identity::z_archive`),
+  `Identity::discs` with `setup::{find_discs, saved_discs, saved_images}` and the launcher's
+  list of CDs, `platform/vfs.rs` (`Game::mounts`: guest folders and files that are the game
+  folder or a file inside a CD image, `iso::IsoFile`; kernel32's files and mmio go through
+  it), `platform/cxx_eh.rs` with `rt::rt_catch` (C++ exceptions thrown and caught by the
+  game; the lifter's `call_to` and `tests/catch.rs`), the 8-bit screen by GDI palettes
+  (`gdi32::system_palette`, `ddraw::screen_palette`), `platform/cursor.rs` (the game's own
+  mouse pointers), `GetWindowPlacement`.
 - `template/` + `tools/new-game.ps1`: a new game project. The script **copies** crates/recomp,
   win32 and tools into it (no dependency on this repo; the kit's commit goes into its PLAN.md).
 - `docs/GUIDE.md` the way through a port, `docs/LESSONS.md` the traps.

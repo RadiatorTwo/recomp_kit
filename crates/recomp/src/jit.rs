@@ -76,7 +76,7 @@ impl Compiled {
     /// Call the guest function at `addr` (its return address must already be on the guest stack).
     pub fn call(&self, cpu: &mut Cpu, addr: u32) {
         let f = self.fns[&addr];
-        (self.enter)(cpu, f);
+        rt::enter(self.enter, cpu, f);
     }
 }
 
@@ -130,6 +130,7 @@ pub fn compile_cached(
     jb.symbol("rt_mxcsr_rz", rt::rt_mxcsr_rz as *const u8);
     jb.symbol("rt_mxcsr_set", rt::rt_mxcsr_set as *const u8);
     jb.symbol("rt_yield", rt::rt_yield as *const u8);
+    jb.symbol("rt_catch", rt::rt_catch as *const u8);
     jb.symbol("rt_hook", rt::rt_hook as *const u8);
     jb.symbol("rt_poll", &rt::POLL as *const _ as *const u8);
     let mut module = JITModule::new(jb);
@@ -164,6 +165,7 @@ pub fn compile_cached(
     let h_mxcsr_rz = decl("rt_mxcsr_rz", &sig(host_cc, &[], Some(I32)));
     let h_mxcsr_set = decl("rt_mxcsr_set", &sig(host_cc, &[I32], None));
     let h_hook = decl("rt_hook", &sig(host_cc, &[ptr, I32], None));
+    let h_catch = decl("rt_catch", &sig(host_cc, &[ptr, I32], Some(ptr)));
     let d_poll = module
         .declare_data("rt_poll", Linkage::Import, true, false)
         .unwrap();
@@ -247,6 +249,7 @@ pub fn compile_cached(
                         mxcsr_rz: module.declare_func_in_func(h_mxcsr_rz, b.func),
                         mxcsr_set: module.declare_func_in_func(h_mxcsr_set, b.func),
                         yield_: module.declare_func_in_func(h_yield, b.func),
+                        catch: module.declare_func_in_func(h_catch, b.func),
                         poll: module.declare_data_in_func(d_poll, b.func),
                         guest_sig: b.import_signature(guest_sig.clone()),
                     };
